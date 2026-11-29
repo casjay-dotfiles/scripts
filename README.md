@@ -16,8 +16,8 @@ sudo systemmgr update scripts
 Set output coloring with `--color auto|yes|no`; the `NO_COLOR` environment
 variable disables colors.
 
-`composemgr` adapts help separators to the terminal width and requests plain
-Docker Compose progress output when supported.
+`composemgr` adapts help separators to the terminal width and aligns resource
+names and actions in plain Docker Compose progress output when supported.
 
 ## Virtual machine cleanup
 

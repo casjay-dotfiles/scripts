@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # shellcheck shell=bash
 # - - - - - - - - - - - - - - - - - - - - - - - - -
-##@Version           :  202611291106-git
+##@Version           :  202611291135-git
 # @@Author           :  Jason Hempstead
 # @@Contact          :  jason@casjaysdev.pro
 # @@License          :  WTFPL
@@ -21,7 +21,7 @@
 # shellcheck disable=SC1003,SC2016,SC2031,SC2120,SC2155,SC2199,SC2317,SC2329,SC2063
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 APPNAME="${0##*/}"
-VERSION="202611291106-git"
+VERSION="202611291135-git"
 USER="${SUDO_USER:-$USER}"
 RUN_USER="${RUN_USER:-$USER}"
 USER_HOME="${USER_HOME:-$HOME}"
@@ -187,6 +187,24 @@ __printf_rule() {
   local rule=""
   printf -v rule '%*s' "$COMPOSEMGR_TERM_COLS" ''
   __printf_head "${rule// /-}"
+}
+__format_compose_output() {
+  local field_width=$((COMPOSEMGR_TERM_COLS - 20))
+  ((field_width <= 45)) || field_width=45
+  ((field_width >= 12)) || field_width=12
+  awk -v field_width="$field_width" '
+    {
+      if (($1 == "Container" || $1 == "Image" || $1 == "Network" || $1 == "Volume" || $1 == "Service") && NF >= 3) {
+        label = $1 " " $2
+        detail = $0
+        sub(/^[[:space:]]*[^[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+/, "", detail)
+        sub(/[[:space:]]+$/, "", detail)
+        printf " %-*s %s\n", field_width, label, detail
+      } else {
+        print
+      }
+    }
+  '
 }
 __get_window_size
 trap '__get_window_size' WINCH
@@ -367,7 +385,7 @@ __help() {
   __printf_opts "composemgr:  - $VERSION"
   __printf_rule
   __printf_line "Usage: composemgr [options] [command] [args]"
-  __printf_line "Output uses plain Docker Compose progress and terminal-width-aware headings."
+  __printf_line "Output aligns plain Docker Compose progress and terminal-width-aware headings."
   __printf_rule
   __printf_opts "Commands"
   __printf_rule
@@ -809,13 +827,25 @@ __docker_compose_cmd() {
   __get_docker_compose "$COMPOSEMGR_CWD" || return 1
   if [ -f "$COMPOSEMGR_CWD/$COMPOSEMGR_DOCKER_COMPOSE_FILE_NAME" ]; then
     local compose_options=()
-    if docker compose --help 2>&1 | grep -q -- '--progress'; then compose_options=(--progress plain); fi
-    # pass the project .env explicitly so compose reads it instead of erroring on an unresolved .env reference
-    if [ -f "$COMPOSEMGR_CWD/.env" ]; then
-      docker compose "${compose_options[@]}" --env-file "$COMPOSEMGR_CWD/.env" -f "$COMPOSEMGR_CWD/$COMPOSEMGR_DOCKER_COMPOSE_FILE_NAME" "$@"
-    else
-      docker compose "${compose_options[@]}" -f "$COMPOSEMGR_CWD/$COMPOSEMGR_DOCKER_COMPOSE_FILE_NAME" "$@"
+    local compose_progress="no"
+    if docker compose --help 2>&1 | grep -q -- '--progress'; then
+      compose_options=(--progress plain)
+      compose_progress="yes"
     fi
+    local -a compose_args=()
+    # pass the project .env explicitly so compose reads it instead of erroring on an unresolved .env reference
+    if [ -f "$COMPOSEMGR_CWD/.env" ]; then compose_args+=(--env-file "$COMPOSEMGR_CWD/.env"); fi
+    compose_args+=(-f "$COMPOSEMGR_CWD/$COMPOSEMGR_DOCKER_COMPOSE_FILE_NAME" "$@")
+    if [ "$compose_progress" = "yes" ]; then
+      case "${1:-}" in
+      up | down | restart | pull | build | create | start | stop | rm | push | kill | scale)
+        docker compose "${compose_options[@]}" "${compose_args[@]}" 2>&1 | __format_compose_output
+        local compose_status=${PIPESTATUS[0]}
+        return "$compose_status"
+        ;;
+      esac
+    fi
+    docker compose "${compose_options[@]}" "${compose_args[@]}"
   else return 1; fi
 }
 # - - - - - - - - - - - - - - - - - - - - - - - - -

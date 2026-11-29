@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # shellcheck shell=bash
 # - - - - - - - - - - - - - - - - - - - - - - - - -
-##@Version           :  202611221110-git
+##@Version           :  202611291106-git
 # @@Author           :  Jason Hempstead
 # @@Contact          :  jason@casjaysdev.pro
 # @@License          :  WTFPL
@@ -21,7 +21,7 @@
 # shellcheck disable=SC1003,SC2016,SC2031,SC2120,SC2155,SC2199,SC2317,SC2329,SC2063
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 APPNAME="${0##*/}"
-VERSION="202611221110-git"
+VERSION="202611291106-git"
 USER="${SUDO_USER:-$USER}"
 RUN_USER="${RUN_USER:-$USER}"
 USER_HOME="${USER_HOME:-$HOME}"
@@ -169,6 +169,27 @@ fi
 __printf_head() { printf_blue "$1"; }
 __printf_opts() { printf_purple "$1"; }
 __printf_line() { printf_cyan "$1"; }
+__get_window_size() {
+  local terminal_size="" detected_lines="" detected_cols="" cols="${COLUMNS:-80}" lines="${LINES:-24}"
+  if [ -r /dev/tty ]; then terminal_size="$(stty size </dev/tty 2>/dev/null)"; fi
+  if [ -n "$terminal_size" ]; then read -r detected_lines detected_cols <<<"$terminal_size"; fi
+  if [[ "$detected_cols" =~ ^[0-9]+$ ]]; then cols=$((10#$detected_cols)); fi
+  if [[ "$detected_lines" =~ ^[0-9]+$ ]]; then lines=$((10#$detected_lines)); fi
+  [[ "$cols" =~ ^[0-9]+$ ]] && cols=$((10#$cols)) || cols=80
+  [[ "$lines" =~ ^[0-9]+$ ]] && lines=$((10#$lines)) || lines=24
+  ((cols >= 20)) || cols=20
+  ((cols <= 512)) || cols=512
+  ((lines >= 1)) || lines=24
+  COMPOSEMGR_TERM_COLS="$cols"
+  COMPOSEMGR_TERM_LINES="$lines"
+}
+__printf_rule() {
+  local rule=""
+  printf -v rule '%*s' "$COMPOSEMGR_TERM_COLS" ''
+  __printf_head "${rule// /-}"
+}
+__get_window_size
+trap '__get_window_size' WINCH
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 # output version
 __version() { printf_cyan "$VERSION"; }
@@ -340,15 +361,16 @@ __ensure_networks() {
   return $exitCode
 }
 # - - - - - - - - - - - - - - - - - - - - - - - - -
-# Help function - Align to 50
+# Help function - Align to the terminal width
 __help() {
-  __printf_head "- - - - - - - - - - - - - - - - - - - - - - - - -"
+  __printf_rule
   __printf_opts "composemgr:  - $VERSION"
-  __printf_head "- - - - - - - - - - - - - - - - - - - - - - - - -"
+  __printf_rule
   __printf_line "Usage: composemgr [options] [command] [args]"
-  __printf_head "- - - - - - - - - - - - - - - - - - - - - - - - -"
+  __printf_line "Output uses plain Docker Compose progress and terminal-width-aware headings."
+  __printf_rule
   __printf_opts "Commands"
-  __printf_head "- - - - - - - - - - - - - - - - - - - - - - - - -"
+  __printf_rule
   __printf_line "init                                   - Initialize configuration"
   __printf_line "install [project|git-url|compose-url]  - Install docker-compose project (name, repo URL, or direct compose file URL)"
   __printf_line "remove [project]                       - Remove docker-compose project"
@@ -368,9 +390,9 @@ __help() {
   __printf_line "cat                                    - Display all yaml files"
   __printf_line "nginx [host] [url]                     - Generate nginx proxy config"
   __printf_line "repo [pull|push|commit]                - Git repository operations"
-  __printf_head "- - - - - - - - - - - - - - - - - - - - - - - - -"
+  __printf_rule
   __printf_opts "Global Options"
-  __printf_head "- - - - - - - - - - - - - - - - - - - - - - - - -"
+  __printf_rule
   __printf_line "--help                                 - Show this help message"
   __printf_line "--version                              - Display version"
   __printf_line "--config                               - Generate configuration file"
@@ -388,7 +410,7 @@ __help() {
   __printf_line "--force                                - Force operations"
   __printf_line "--migrate                              - Migrate /var/lib/srv/<user>/composemgr to the new base dir"
   __printf_line "--no-env                               - Disable environment loading"
-  __printf_head "- - - - - - - - - - - - - - - - - - - - - - - - -"
+  __printf_rule
 }
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 __grep() { grep "$@" 2>/dev/null; }
@@ -786,11 +808,13 @@ EOF
 __docker_compose_cmd() {
   __get_docker_compose "$COMPOSEMGR_CWD" || return 1
   if [ -f "$COMPOSEMGR_CWD/$COMPOSEMGR_DOCKER_COMPOSE_FILE_NAME" ]; then
+    local compose_options=()
+    if docker compose --help 2>&1 | grep -q -- '--progress'; then compose_options=(--progress plain); fi
     # pass the project .env explicitly so compose reads it instead of erroring on an unresolved .env reference
     if [ -f "$COMPOSEMGR_CWD/.env" ]; then
-      docker compose --env-file "$COMPOSEMGR_CWD/.env" -f "$COMPOSEMGR_CWD/$COMPOSEMGR_DOCKER_COMPOSE_FILE_NAME" "$@"
+      docker compose "${compose_options[@]}" --env-file "$COMPOSEMGR_CWD/.env" -f "$COMPOSEMGR_CWD/$COMPOSEMGR_DOCKER_COMPOSE_FILE_NAME" "$@"
     else
-      docker compose -f "$COMPOSEMGR_CWD/$COMPOSEMGR_DOCKER_COMPOSE_FILE_NAME" "$@"
+      docker compose "${compose_options[@]}" -f "$COMPOSEMGR_CWD/$COMPOSEMGR_DOCKER_COMPOSE_FILE_NAME" "$@"
     fi
   else return 1; fi
 }

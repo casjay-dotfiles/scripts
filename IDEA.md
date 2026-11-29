@@ -71,7 +71,8 @@ containers/     Dockerfiles + docker-compose.yml for distro testing
 - `gen-changelog` — generate changelogs from git history
 - `buildx` — multi-arch container image builder (Docker BuildKit wrapper)
 - `dockermgr` — Docker image/container management
-- `composemgr` — Docker Compose project management
+- `composemgr` — Docker Compose project management with terminal-width-aware help and plain progress
+  output when supported
 - `apimgr` — multi-provider container registry + git forge API client (18 providers)
 - `gen-script` — scaffold new scripts from templates
 - `gen-header` — generate/update script headers and boilerplate

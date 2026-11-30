@@ -79,6 +79,9 @@ containers/     Dockerfiles + docker-compose.yml for distro testing
 
 **Networking & security**
 - `anonymize` — anonymity tooling (Tor, I2P, VPN, MAC randomization)
+- `aria2` — multi-source download utility
+- `icecast` / `ices0` — audio streaming server and source client
+- `tor` — static Tor proxy binary for Linux amd64 and arm64
 - `cloudflare` — Cloudflare DNS/tunnel management
 - `pastebin` — upload snippets to pastebin services
 

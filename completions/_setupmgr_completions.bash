@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # shellcheck shell=bash
 # - - - - - - - - - - - - - - - - - - - - - - - - -
-##@Version           :  202611221110-git
+##@Version           :  202611292054-git
 # @@Author           :  Jason Hempstead
 # @@Contact          :  jason@casjaysdev.pro
 # @@License          :  WTFPL
@@ -10,7 +10,7 @@
 # @@Created          :  Saturday, Sep 14, 2024 14:03 EDT
 # @@File             :  setupmgr
 # @@Description      :  Bash completion for setupmgr - cross-platform package manager
-# @@Changelog        :  Add missing grep -- separators for script-lint compliance
+# @@Changelog        :  Add static binmgr tools to package completions
 # @@TODO             :  Better documentation
 # @@Other            :
 # @@Resource         :
@@ -58,16 +58,16 @@ _setupmgr() {
   [[ " $LONGOPTS " == *" --raw "* ]] || LONGOPTS+=" --raw"
   #####################################################################
   ARRAY=""
-  ARRAY+="9router act age aichat aider ali antigravity asdf atuin bandwhich bat bob bombardier bottom broot btop buf bun "
+  ARRAY+="9router act age aichat aider ali antigravity aria2 asdf atuin bandwhich bat bob bombardier bottom broot btop buf bun "
   ARRAY+="caddy claude codex coder continue copilot cosign crush ctlptl ctop curlie dasel delta deno "
   ARRAY+="devbox difftastic direnv distrobox dive dnsglobe dotnet droast dua duf dust earthly eslint evans eza fabric "
   ARRAY+="fastfetch fd ffmpeg fnm fx fzf garage gemini gh ghz git-cliff gitleaks gitui glow go gohttpserver gpt grex gron "
-  ARRAY+="grpcurl grype gvm hadolint helix helm herdr httpie hyperfine incus jekyll jless jnv jq just k6 k9s kimchi kind "
+  ARRAY+="grpcurl grype gvm hadolint helix helm herdr httpie hyperfine icecast ices0 incus jekyll jless jnv jq just k6 k9s kimchi kind "
   ARRAY+="kompose kubectl kubectx kubens lapce lazydocker lazygit lf lima llama-cpp llm localai lsd lua markdownlint mc "
   ARRAY+="miller minikube mise mods nix nodejs npm-check-updates nushell nvm oha ollama omp opencode openclaw opentofu "
   ARRAY+="packer pi pipx plandex powershell prettier procs rbenv rc ripgrep ruff rustfs rustup rvm sd shellcheck shfmt "
   ARRAY+="skaffold sops speedtest sq starship stern syft tabby task terminal-browser tgpt tilt tldr traefik "
-  ARRAY+="trivy trufflehog uv vagrant vale vegeta vercel vfox viddy watchexec webhookd xcaddy xh yq yt-dlp zed zellij zig "
+  ARRAY+="tor trivy trufflehog uv vagrant vale vegeta vercel vfox viddy watchexec webhookd xcaddy xh yq yt-dlp zed zellij zig "
   ARRAY+="zoxide doggo hermes openshell pup scc"
   ARRAY+=" remove all system update"
   #####################################################################

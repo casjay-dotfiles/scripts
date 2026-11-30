@@ -19,6 +19,8 @@ variable disables colors.
 `composemgr` adapts help separators to the terminal width and aligns resource
 names and actions in plain Docker Compose progress output when supported.
 `setupmgr update` updates only tools installed through setupmgr.
+`setupmgr` also installs static Linux amd64/arm64 builds of aria2, Icecast,
+IceS 0.x, and Tor from the binmgr repositories.
 
 ## Virtual machine cleanup
 

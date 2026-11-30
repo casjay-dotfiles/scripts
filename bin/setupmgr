@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # shellcheck shell=bash
 # - - - - - - - - - - - - - - - - - - - - - - - - -
-##@Version           :  202611221110-git
+##@Version           :  202611292034-git
 # @@Author           :  Jason Hempstead
 # @@Contact          :  jason@casjaysdev.pro
 # @@License          :  WTFPL
@@ -21,7 +21,7 @@
 # shellcheck disable=SC1001,SC1003,SC2001,SC2003,SC2016,SC2031,SC2090,SC2115,SC2120,SC2155,SC2199,SC2229,SC2317,SC2329
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 APPNAME="${0##*/}"
-VERSION="202611221110-git"
+VERSION="202611292034-git"
 USER="${SUDO_USER:-$USER}"
 RUN_USER="${RUN_USER:-$USER}"
 # When invoked via sudo, $HOME points at /root by default. Re-anchor it on
@@ -400,7 +400,7 @@ __help() {
   __printf_head "- - - - - - - - - - - - - - - - - - - - - - - - -"
   __printf_line "Usage: setupmgr [options] [commands]"
   __printf_line "configure <tool...>                    - Configure installed tools"
-  __printf_line "update [package...]                    - Update installed packages"
+  __printf_line "update [package...]                    - Update setupmgr-installed packages"
   __printf_line "remove [package...]                    - Remove installed packages"
   __printf_line "all                                    - Install all available packages"
   __printf_line "system                                 - Install packages system-wide"
@@ -891,6 +891,11 @@ __message_installed_ok() {
   local name="$1"
   local install_dir="${2:-$SETUPMGR_DEFAULT_BIN_DIR}"
   local version="$(__get_version "$name")"
+  local installed_packages_file="$SETUPMGR_CONFIG_DIR/installed-packages"
+  [ -d "$SETUPMGR_CONFIG_DIR" ] || mkdir -p "$SETUPMGR_CONFIG_DIR" 2>/dev/null
+  if ! grep -Fxq -- "$name" "$installed_packages_file" 2>/dev/null; then
+    printf '%s\n' "$name" >>"$installed_packages_file"
+  fi
   if [ -n "$version" ]; then
     printf_green "$name has been successfully installed to $install_dir: $version"
   else
@@ -2445,9 +2450,18 @@ __install_from_pipx() {
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 __is_package_installed() {
   local name="$1"
-  local bin_var="$(echo "${name^^}_BIN_DIR" | tr '-' '_')"
-  local bin_dir="${!bin_var}"
+  local bin_var=""
+  local bin_dir=""
   local probe="$name" alt=""
+
+  if [ "$name" = "9router" ]; then
+    bin_var="NINE_ROUTER_BIN_DIR"
+  else
+    bin_var="$(echo "${name^^}_BIN_DIR" | tr '-' '_')"
+  fi
+  if [[ "$bin_var" =~ ^[A-Z_][A-Z0-9_]*$ ]] && declare -p "$bin_var" &>/dev/null; then
+    bin_dir="${!bin_var}"
+  fi
 
   # Map package name → primary binary name when they differ
   case "$name" in
@@ -8701,20 +8715,26 @@ while [ $# -gt 0 ]; do
     ;;
   update)
     shift 1
+    SETUPMGR_INSTALLED_PACKAGES_FILE="$SETUPMGR_CONFIG_DIR/installed-packages"
     if [ $# -eq 0 ]; then
-      printf_cyan "Updating all installed tools..."
-      for tool in $SETUPMGR_ALL_TOOLS; do
-        if __is_package_installed "$tool"; then
+      printf_cyan "Updating tools installed via setupmgr..."
+      if [ -f "$SETUPMGR_INSTALLED_PACKAGES_FILE" ]; then
+        while IFS= read -r tool; do
+          [ -n "$tool" ] || continue
           printf_blue "Checking $tool..."
           "$SCRIPT_PATH" "$tool" 2>&1 | grep -v -- "^$"
-        fi
-      done
+        done <"$SETUPMGR_INSTALLED_PACKAGES_FILE"
+      fi
     else
       while [ $# -gt 0 ]; do
         case_arg="$1"
         shift 1
-        "$SCRIPT_PATH" "$case_arg"
-        SETUPMGR_EXIT_STATUS=$((SETUPMGR_EXIT_STATUS + $?))
+        if grep -Fxq -- "$case_arg" "$SETUPMGR_INSTALLED_PACKAGES_FILE" 2>/dev/null; then
+          "$SCRIPT_PATH" "$case_arg"
+          SETUPMGR_EXIT_STATUS=$((SETUPMGR_EXIT_STATUS + $?))
+        else
+          printf_yellow "$case_arg was not installed via setupmgr; skipping update"
+        fi
       done
     fi
     ;;

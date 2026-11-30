@@ -18,6 +18,7 @@ variable disables colors.
 
 `composemgr` adapts help separators to the terminal width and aligns resource
 names and actions in plain Docker Compose progress output when supported.
+`setupmgr update` updates only tools installed through setupmgr.
 
 ## Virtual machine cleanup
 

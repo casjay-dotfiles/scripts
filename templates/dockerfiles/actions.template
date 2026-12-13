@@ -1,4 +1,7 @@
 _build_version="${GEN_DOCKERFILE_SET_VERSION:-latest}"
+# base image repos (dockersrc) rebuild every 3 days, app image repos monthly
+_build_cron="0 2 1 * *"
+git -C "${GEN_DOCKERFILE_CWD:-.}" remote get-url origin 2>/dev/null | grep -qi -- '/dockersrc/' && _build_cron="0 0 */3 * *"
 if [ "$_build_version" = "latest" ]; then
 cat <<EOF
 name: Build and Push
@@ -7,12 +10,14 @@ on:
   push:
     branches: [main]
   schedule:
-    - cron: '0 2 1 * *'
+    - cron: '${_build_cron}'
   workflow_dispatch:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: act_runner
+    container:
+      image: catthehacker/ubuntu:act-latest
     permissions:
       contents: read
       packages: write
@@ -33,15 +38,18 @@ jobs:
           echo "build_date=\$(date -u +%Y%m%d%H%M)" >> "\$GITHUB_OUTPUT"
           echo "tag_yymm=\$(date -u +%y%m)" >> "\$GITHUB_OUTPUT"
           echo "git_commit=\${GITHUB_SHA::7}" >> "\$GITHUB_OUTPUT"
-          echo "registry_host=\$(echo '\${{ github.server_url }}' | sed 's|https://||')" >> "\$GITHUB_OUTPUT"
+          registry_host="\${{ vars.PKG_REGISTRY }}"
+          [ -n "\$registry_host" ] || registry_host="\$(echo '\${{ github.server_url }}' | sed -E 's|^https?://||')"
+          echo "registry_host=\$registry_host" >> "\$GITHUB_OUTPUT"
 
-      # ── Always: login to Gitea (GITEA_TOKEN is auto-provided) ────────────────
+      # ── Always: login to the Gitea registry (the job token is rejected by the registry,
+      #    so a package-scoped token is stored as the org secret PKG_REGISTRY_TOKEN) ──
       - name: Login to Gitea registry
         uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
           registry: \${{ steps.meta.outputs.registry_host }}
-          username: \${{ github.repository_owner }}
-          password: \${{ secrets.GITEA_TOKEN }}
+          username: \${{ vars.PKG_REGISTRY_USER || github.actor }}
+          password: \${{ secrets.PKG_REGISTRY_TOKEN || secrets.GITEA_TOKEN }}
 
       # ── Optional: login to external registry when vars.DOCKER_USERNAME is set ──
       # vars.DOCKER_REGISTRY defaults to docker.io; set it to push elsewhere.
@@ -53,7 +61,7 @@ jobs:
         with:
           registry: \${{ vars.DOCKER_REGISTRY || 'docker.io' }}
           username: \${{ vars.DOCKER_USERNAME }}
-          password: \${{ secrets.DOCKER_PASSWORD }}
+          password: \${{ secrets.DOCKER_PASSWORD || secrets.DOCKER_TOKEN }}
 
       # ── Build once, push to all logged-in registries ─────────────────────────
       # Image namespace uses vars.DOCKER_ORG when set, falls back to vars.DOCKER_USERNAME.
@@ -99,7 +107,9 @@ on:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: act_runner
+    container:
+      image: catthehacker/ubuntu:act-latest
     permissions:
       contents: read
       packages: write
@@ -119,15 +129,18 @@ jobs:
         run: |
           echo "build_date=\$(date -u +%Y%m%d%H%M)" >> "\$GITHUB_OUTPUT"
           echo "git_commit=\${GITHUB_SHA::7}" >> "\$GITHUB_OUTPUT"
-          echo "registry_host=\$(echo '\${{ github.server_url }}' | sed 's|https://||')" >> "\$GITHUB_OUTPUT"
+          registry_host="\${{ vars.PKG_REGISTRY }}"
+          [ -n "\$registry_host" ] || registry_host="\$(echo '\${{ github.server_url }}' | sed -E 's|^https?://||')"
+          echo "registry_host=\$registry_host" >> "\$GITHUB_OUTPUT"
 
-      # ── Always: login to Gitea (GITEA_TOKEN is auto-provided) ────────────────
+      # ── Always: login to the Gitea registry (the job token is rejected by the registry,
+      #    so a package-scoped token is stored as the org secret PKG_REGISTRY_TOKEN) ──
       - name: Login to Gitea registry
         uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
           registry: \${{ steps.meta.outputs.registry_host }}
-          username: \${{ github.repository_owner }}
-          password: \${{ secrets.GITEA_TOKEN }}
+          username: \${{ vars.PKG_REGISTRY_USER || github.actor }}
+          password: \${{ secrets.PKG_REGISTRY_TOKEN || secrets.GITEA_TOKEN }}
 
       # ── Optional: login to external registry when vars.DOCKER_USERNAME is set ──
       # vars.DOCKER_REGISTRY defaults to docker.io; set it to push elsewhere.
@@ -139,7 +152,7 @@ jobs:
         with:
           registry: \${{ vars.DOCKER_REGISTRY || 'docker.io' }}
           username: \${{ vars.DOCKER_USERNAME }}
-          password: \${{ secrets.DOCKER_PASSWORD }}
+          password: \${{ secrets.DOCKER_PASSWORD || secrets.DOCKER_TOKEN }}
 
       # ── Build once, push to all logged-in registries ─────────────────────────
       # Image namespace uses vars.DOCKER_ORG when set, falls back to vars.DOCKER_USERNAME.

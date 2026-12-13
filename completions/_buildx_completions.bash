@@ -54,8 +54,7 @@ _buildx_completion() {
       ;;
     --dir)
       prev="dir"
-      [ "$cword" -le 2 ] && _filedir -d ||
-        COMPREPLY=($(compgen -W '${ARRAY}' -- "$cur"))
+      _filedir -d
       ;;
     --files)
       prev="files"
@@ -114,9 +113,26 @@ _buildx_completion() {
       _filedir -d
       ;;
     *)
-      { [ $cword -gt 2 ] && COMPREPLY=($(compgen -W '${LONGOPTS}' -- "$cur")); } ||
-        { [ $cword -eq 1 ] && _filedir; } ||
-        { [ $cword -eq 2 ] && COMPREPLY=($(compgen -W '${ARRAY}' -- "$cur")); }
+      local word="" skip="" subcmd=""
+      for word in "${words[@]:1:cword-1}"; do
+        if [ -n "$skip" ]; then
+          skip=""
+          continue
+        fi
+        case "$word" in
+        --dir | --files | --registry | --platform | --user | --org | --repo | --image | --tag | --url) skip="yes" ;;
+        -*) ;;
+        *)
+          subcmd="$word"
+          break
+          ;;
+        esac
+      done
+      if [ -n "$subcmd" ]; then
+        COMPREPLY=($(compgen -W '${LONGOPTS}' -- "$cur"))
+      else
+        COMPREPLY=($(compgen -W '${ARRAY}' -- "$cur"))
+      fi
       ;;
     esac
   fi

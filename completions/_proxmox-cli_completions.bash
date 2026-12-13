@@ -78,7 +78,7 @@ _proxmox-cli_completion() {
       ;;
     --dir)
       prev="dir"
-      [ "$cword" -le 2 ] && _filedir -d || COMPREPLY=($(compgen -W '${ARRAY}' -- "$cur"))
+      _filedir -d
       ;;
     --web | --ssh | reset)
       COMPREPLY=($(compgen -W '' -- "${cur}"))

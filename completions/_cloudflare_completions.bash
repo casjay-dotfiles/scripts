@@ -45,7 +45,7 @@ _cloudflare() {
     COMPREPLY=($(compgen -W '${SHORTOPTS}' -- ${cur}))
     return
   else
-    case "${COMP_WORDS[1]:-$prev}" in
+    case "${prev:-${COMP_WORDS[1]}}" in
     --completions)
       local prev="--completions"
       COMPREPLY=($(compgen -W 'short long array list' -- "${cur}"))

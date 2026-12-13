@@ -44,7 +44,7 @@ _backupapp_completion() {
   elif [[ ${cur} == -* ]]; then
     COMPREPLY=($(compgen -W '${SHORTOPTS:---}' -- ${cur})) && compopt -o nospace
   else
-    case "${COMP_WORDS[1]:-$prev}" in
+    case "${prev:-${COMP_WORDS[1]}}" in
     --debug | --no-color | --help | --version | --config | --options)
       COMPREPLY=($(compgen -W '${ARRAY} ${LONGOPTS} ${SHORTOPTS}' -- ${cur}))
       return 0

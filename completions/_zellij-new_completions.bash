@@ -41,7 +41,7 @@ _zellij-new() {
     COMPREPLY=($(compgen -W '${LONGOPTS}' -- ${cur}))
     return
   else
-    case "${COMP_WORDS[1]:-$prev}" in
+    case "${prev:-${COMP_WORDS[1]}}" in
     --options)
       shift 1
       local prev="--options"

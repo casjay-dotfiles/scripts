@@ -92,7 +92,7 @@ _gen-dockerfile_completion() {
       ;;
     --dir)
       prev="dir"
-      [ "$cword" -le 2 ] && _filedir -d || COMPREPLY=($(compgen -W '${ARRAY}' -- "$cur"))
+      _filedir -d
       ;;
     --template)
       prev="dir"
@@ -105,7 +105,7 @@ _gen-dockerfile_completion() {
       COMPREPLY=($(compgen -W 'docker.io ghcr.io quay.io' -- "$cur"))
       ;;
     --pkmgr)
-      [ "$cword" -le 2 ] && _filedir -d || COMPREPLY=($(compgen -W '${ARRAY}' -- "$cur"))
+      COMPREPLY=($(compgen -W '${ARRAY}' -- "$cur"))
       ;;
     *)
       COMPREPLY=($(compgen -W '${ARRAY}' -- "$cur"))

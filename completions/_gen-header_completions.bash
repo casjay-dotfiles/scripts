@@ -45,7 +45,7 @@ _gen-header() {
 
   [[ ${#COMP_WORDS[@]} -le 2 ]] && COMPREPLY=($(compgen -W '${LONGOPTS} ${ARRAY}' -- ${cur}))
 
-  case "${COMP_WORDS[1]:-$prev}" in
+  case "${prev:-${COMP_WORDS[1]}}" in
   --options)
     local prev="--options"
     COMPREPLY=($(compgen -W '' -- "${cur}"))

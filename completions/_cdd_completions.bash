@@ -76,7 +76,7 @@ __cdd_completion() {
       ;;
     --dir)
       prev="dir"
-      [ "$cword" -le 2 ] && _filedir -d || COMPREPLY=($(compgen -W '${ARRAY}' -- "$cur"))
+      _filedir -d
       ;;
     -l | --list) prev="--list" && COMPREPLY=($(compgen -W '${ARRAY}' -- "${cur}")) ;;
     -d | --delete) prev="--list" && COMPREPLY=($(compgen -W '${ARRAY}' -- "${cur}")) ;;

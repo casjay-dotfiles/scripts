@@ -54,7 +54,7 @@ _gen-script() {
     compopt -o $SHOW_COMP_OPTS_SEP
   fi
 
-  case "${COMP_WORDS[1]:-$prev}" in
+  case "${prev:-${COMP_WORDS[1]}}" in
   --options)
     local prev="--options"
     COMPREPLY=($(compgen -W '' -- "${cur}"))

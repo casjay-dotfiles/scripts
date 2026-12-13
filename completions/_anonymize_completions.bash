@@ -36,7 +36,7 @@ _anonymize_completion() {
     return
   fi
 
-  case "${COMP_WORDS[1]:-$prev}" in
+  case "${prev:-${COMP_WORDS[1]}}" in
   --debug | --no-color | --help | --version | --config | --options | --silent | --console | --download)
     COMPREPLY=($(compgen -W '${ARRAY}' -- "${cur}"))
     return 0

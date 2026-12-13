@@ -110,7 +110,7 @@ _setupmgr() {
       ;;
     --dir)
       prev="dir"
-      [ "$cword" -le 2 ] && _filedir -d || COMPREPLY=($(compgen -W '${ARRAY}' -- "$cur"))
+      _filedir -d
       ;;
     *)
       COMPREPLY=($(compgen -W '${ARRAY}' -- "$cur"))

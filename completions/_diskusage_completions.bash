@@ -84,7 +84,7 @@ _diskusage_completion() {
       ;;
     --dir)
       prev="dir"
-      [ "$cword" -le 2 ] && _filedir -d || COMPREPLY=($(compgen -W '${ARRAY}' -- "$cur"))
+      _filedir -d
       ;;
     --maxdepth)
       COMPREPLY=($(compgen -W '$(echo {0..9})' -- ${cur}))

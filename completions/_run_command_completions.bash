@@ -46,7 +46,7 @@ _run_command() {
     COMPREPLY=($(compgen -W '${SHORTOPTS}' -- ${cur}))
     return
   else
-    case "${COMP_WORDS[1]:-$prev}" in
+    case "${prev:-${COMP_WORDS[1]}}" in
     --options)
       local prev="--options"
       COMPREPLY=($(compgen -W '' -- "${cur}"))

@@ -83,7 +83,7 @@ _gen-changelog_completion() {
       ;;
     --dir)
       prev="dir"
-      [ "$cword" -le 2 ] && _filedir -d || COMPREPLY=($(compgen -W '${ARRAY}' -- "$cur"))
+      _filedir -d
       ;;
     --format)
       COMPREPLY=($(compgen -W 'markdown json yaml html keepachangelog' -- "$cur"))

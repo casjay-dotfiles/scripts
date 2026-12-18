@@ -1,3 +1,4 @@
+[ ] Fix calc as q/CTL+c does not actually exit, myterminal also gives an error: calc  does not seem to exist(I am thinking its that spacing that is the issue)
 [ ] fix duplicate certbot >= 5.3 output
 [ ] ./bin/setupmgr: fix btop arch mismatch
 [ ] ./bin/setupmgr: fix broken/missing packages such as pi,hermes,etc 

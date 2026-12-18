@@ -3180,6 +3180,7 @@ __codex_cleanup_release_stage() {
     __codex_install_operation "$system_install" rm -rf -- "$stage_release"
 }
 __setup_codex() {
+  local name="codex"
   local codex_arch=""
   local target=""
   local asset=""
@@ -3204,6 +3205,7 @@ __setup_codex() {
   local bin_link=""
   __cmd_exists jq || {
     printf_red "jq is required to resolve and validate the Codex release"
+    __message_installed_failed "$name"
     return 1
   }
   case "$(uname -m)" in
@@ -3211,11 +3213,17 @@ __setup_codex() {
   aarch64 | arm64) codex_arch="aarch64" ;;
   *)
     printf_red "Unsupported architecture for codex: $(uname -m)"
+    __message_installed_failed "$name"
     return 1
     ;;
   esac
   target="${codex_arch}-unknown-linux-musl"
   asset="codex-package-${target}.tar.gz"
+  if __cmd_exists "$name"; then
+    printf_green "Updating $name to latest release"
+  else
+    printf_green "Installing $name (latest release)"
+  fi
   api_url="$(__get_release_api_url "openai/codex" github)"
   release_json="$(__curl "$api_url")"
   download_url="$(jq -r --arg asset "$asset" '.assets[] | select(.name == $asset) | .browser_download_url // empty' <<<"$release_json" 2>/dev/null | head -n1)"
@@ -3223,6 +3231,7 @@ __setup_codex() {
   version="$(jq -r '.tag_name | sub("^rust-v"; "") | sub("^v"; "")' <<<"$release_json" 2>/dev/null)"
   if [ -z "$download_url" ] || [[ ! "$expected_digest" =~ ^sha256:[0-9a-fA-F]{64}$ ]] || [ -z "$version" ]; then
     printf_red "Could not resolve a verifiable Codex package release for $target"
+    __message_installed_failed "$name"
     return 1
   fi
 
@@ -3236,6 +3245,7 @@ __setup_codex() {
   fi
   if [ "$system_install" = "yes" ] && ! __user_is_root && ! __can_i_sudo; then
     printf_red "System-wide Codex installation requires root or sudo"
+    __message_installed_failed "$name"
     return 1
   fi
 
@@ -3249,10 +3259,12 @@ __setup_codex() {
   mkdir -p "$SETUPMGR_TEMP_DIR" || return 1
   stage_dir="$(mktemp -d "$SETUPMGR_TEMP_DIR/codex-XXXXXX")" || {
     printf_red "Could not create a temporary directory for the Codex package"
+    __message_installed_failed "$name"
     return 1
   }
   if ! __download_to_file "$download_url" "$stage_dir/$asset"; then
     printf_red "Failed to download the Codex package"
+    __message_installed_failed "$name"
     __codex_cleanup_stage "$stage_dir"
     return 1
   fi
@@ -3263,11 +3275,13 @@ __setup_codex() {
     actual_digest="$(shasum -a 256 "$stage_dir/$asset" | awk '{print $1}')"
   else
     printf_red "sha256sum or shasum is required to verify the Codex package"
+    __message_installed_failed "$name"
     __codex_cleanup_stage "$stage_dir"
     return 1
   fi
   if [ "$actual_digest" != "$expected_digest" ] || ! tar -tzf "$stage_dir/$asset" >/dev/null 2>&1; then
     printf_red "The downloaded Codex package failed checksum or archive validation"
+    __message_installed_failed "$name"
     __codex_cleanup_stage "$stage_dir"
     return 1
   fi
@@ -3283,6 +3297,7 @@ __setup_codex() {
     [ ! -f "$package_dir/codex-path/rg" ] ||
     [ ! -f "$package_dir/codex-resources/bwrap" ]; then
     printf_red "The downloaded archive is not a complete Codex package for $target"
+    __message_installed_failed "$name"
     __codex_cleanup_stage "$stage_dir"
     return 1
   fi
@@ -3294,6 +3309,7 @@ __setup_codex() {
 
   if ! __codex_install_operation "$system_install" install -d "$releases_dir" "$bin_dir"; then
     printf_red "Failed to create the Codex install directories"
+    __message_installed_failed "$name"
     __codex_cleanup_stage "$stage_dir"
     return 1
   fi
@@ -3333,6 +3349,7 @@ __setup_codex() {
   }
   if ! "$bin_link" --version >/dev/null 2>&1; then
     printf_red "The installed Codex command failed its version check"
+    __message_installed_failed "$name"
     __codex_cleanup_stage "$stage_dir"
     return 1
   fi
@@ -3340,8 +3357,7 @@ __setup_codex() {
     printf_yellow "Codex was installed, but its app-server daemon is unavailable; run 'codex app-server daemon restart' or use --no-daemon"
   fi
   __codex_cleanup_stage "$stage_dir"
-  printf_green "Installed the complete Codex package to $release_dir"
-  printf_cyan "Codex configuration remains scoped to $HOME/.codex"
+  __message_installed_ok "$name" "$bin_dir"
 }
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 __setup_ripgrep() {

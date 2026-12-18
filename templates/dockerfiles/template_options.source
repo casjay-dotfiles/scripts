@@ -28,6 +28,20 @@ __prerequisites() {
 EOF
 }
 # - - - - - - - - - - - - - - - - - - - - - - - - -
+# Default no-op; the debian branch below overrides it to write the apt sources
+__apt_sources() {
+  cat <<EOF
+  true
+EOF
+}
+# - - - - - - - - - - - - - - - - - - - - - - - - -
+# Default no-op; the archlinux branch below overrides it to prefer working Arch Linux ARM mirrors
+__pacman_mirrors() {
+  cat <<EOF
+  true
+EOF
+}
+# - - - - - - - - - - - - - - - - - - - - - - - - -
 __init_files() {
   cat <<EOF
   [ -f "/root/.profile" ] || touch "/root/.profile"; \\
@@ -211,6 +225,17 @@ elif [ "$name" = "archlinux" ] || [ "$name" = "arch" ]; then
   ENV_PULL_URL="$GEN_DOCKER_SPECIFY_IMAGE_REPO_ARCHLINUX"
   [ "$ENV_PULL_URL" = "$GEN_DOCKER_SPECIFY_IMAGE_REPO_ARCHLINUX" ] || printf_yellow "$name does not match template: $GEN_DOCKERFILE_SET_TEMPLATE"
   GEN_DOCKER_FILE_PKGS_ARCH="bash-completion,git,curl,wget,sudo,unzip,base-devel,mailx,postfix,python,python-pip,ca-certificates,"
+  # Only acts on aarch64 images whose mirrorlist uses mirror.archlinuxarm.org, whose certificate is sometimes invalid
+  # The PACMAN_ARM_MIRRORS build arg lists the host names to try first (empty disables); the original mirrorlist stays as the fallback
+  __pacman_mirrors() {
+    cat <<EOF
+  if [ "\$(uname -m)" = "aarch64" ] && [ -n "\${PACMAN_ARM_MIRRORS}" ] && grep -qs 'mirror.archlinuxarm.org' /etc/pacman.d/mirrorlist; then \\
+    for mirror in \${PACMAN_ARM_MIRRORS}; do printf 'Server = https://%s/\$arch/\$repo\n' "\$mirror"; done >/etc/pacman.d/mirrorlist.new; \\
+    cat /etc/pacman.d/mirrorlist >>/etc/pacman.d/mirrorlist.new; \\
+    mv -f /etc/pacman.d/mirrorlist.new /etc/pacman.d/mirrorlist; \\
+  fi
+EOF
+  }
   __prerequisites() {
     cat <<EOF
   pacman -Sy --noconfirm archlinux-keyring; \\
@@ -260,6 +285,29 @@ elif [ "$name" = "debian" ]; then
   [ "$ENV_PULL_URL" = "$GEN_DOCKER_SPECIFY_IMAGE_REPO_DEBIAN" ] || printf_yellow "$name does not match template: $GEN_DOCKERFILE_SET_TEMPLATE"
   GEN_DOCKER_FILE_PKGS_DEBIAN="bash-completion,git,curl,wget,sudo,unzip,tini,xz-utils,iproute2,pinentry-curses,"
   GEN_DOCKER_FILE_PKGS_DEBIAN+="bsd-mailx,procps,net-tools,bsd-mailx,postfix,python3-pip,ca-certificates,"
+  # Detects the release from /etc/os-release; stretch, buster and bullseye are end of life and only available on archive.debian.org
+  # bookworm and trixie add non-free-firmware; any other release (sid, testing, unknown) keeps the sources the image ships
+  __apt_sources() {
+    cat <<EOF
+  . /etc/os-release; \\
+  DEB_SUITE="\${VERSION_CODENAME:-}"; \\
+  DEB_COMPONENTS="main contrib non-free"; \\
+  DEB_MIRROR="http://deb.debian.org/debian"; \\
+  DEB_SECURITY="http://security.debian.org/debian-security"; \\
+  DEB_SECURITY_SUITE="\${DEB_SUITE}-security"; \\
+  case "\$DEB_SUITE" in \\
+    stretch|buster) DEB_MIRROR="http://archive.debian.org/debian"; DEB_SECURITY="http://archive.debian.org/debian-security"; DEB_SECURITY_SUITE="\${DEB_SUITE}/updates";; \\
+    bullseye) DEB_MIRROR="http://archive.debian.org/debian"; DEB_SECURITY="http://archive.debian.org/debian-security";; \\
+    bookworm|trixie) DEB_COMPONENTS="main contrib non-free non-free-firmware";; \\
+    *) DEB_SUITE="";; \\
+  esac; \\
+  if [ -n "\$DEB_SUITE" ]; then \\
+    rm -f /etc/apt/sources.list.d/*.sources 2>/dev/null || true; \\
+    case "\$DEB_MIRROR" in *archive.debian.org*) echo 'Acquire::Check-Valid-Until "false";' >/etc/apt/apt.conf.d/99archive-release;; esac; \\
+    printf '%s\n' "deb \$DEB_MIRROR \$DEB_SUITE \$DEB_COMPONENTS" "deb \$DEB_MIRROR \$DEB_SUITE-updates \$DEB_COMPONENTS" "deb \$DEB_SECURITY \$DEB_SECURITY_SUITE \$DEB_COMPONENTS" >/etc/apt/sources.list; \\
+  fi
+EOF
+  }
   __prerequisites() {
     cat <<EOF
   echo "\$LANG UTF-8" >"/etc/locale.gen"; \\
@@ -294,4 +342,3 @@ EOF
 fi
 # update variables
 __set_variables
-

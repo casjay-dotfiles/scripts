@@ -621,16 +621,87 @@ __scripts_update_timestamp() {
 # invocation re-entered -- the fleet-wide unbounded recursion of 2026-11-20,
 # each level burning a core until killed by hand. A caller that cannot take the
 # lock now skips instead of nesting; the kernel releases it if the holder dies.
-SCRIPTS_UPDATE_LOCK="${PKMGR_SCRIPTS_LOCK:-/run/lock/casjaysdev-scripts-update.lock}"
-__scripts_update_run_locked() {
-  command -v flock >/dev/null 2>&1 || return 75
-  if ! mkdir -p "${SCRIPTS_UPDATE_LOCK%/*}" 2>/dev/null; then
+# Root-owned lock: updating the scripts replaces /usr/local/bin/{pkmgr,systemmgr}, so root is the only real writer. /run/lock (Linux, WSL) or /var/run (macOS, BSD) is the same path for cron and every user, is cleared on reboot, and cannot be tampered with by other users
+__scripts_update_lock_file() {
+  local lock_dir=""
+  if [ -n "$PKMGR_SCRIPTS_LOCK" ]; then
+    printf '%s\n' "$PKMGR_SCRIPTS_LOCK"
+    return 0
+  fi
+  for lock_dir in /run/lock /var/run; do
+    if [ -d "$lock_dir" ]; then
+      printf '%s\n' "$lock_dir/casjaysdev-scripts-update.lock"
+      return 0
+    fi
+  done
+  return 1
+}
+# Lock content is "pid uid epoch"; created with O_EXCL (noclobber) and readable by everyone so non-root callers can see it is held
+__scripts_update_lock_write() {
+  (
+    set -o noclobber
+    umask 022
+    printf '%s %s %s\n' "$$" "$EUID" "$(date +%s)" >"$1"
+  ) 2>/dev/null
+}
+# A lock is stale when it is not a regular lock file, is older than the max runtime, or its holder is gone; only root can probe another uid's PID, so a non-root caller relies on age alone for a root-held lock
+__scripts_update_lock_stale() {
+  local holder_pid="" holder_uid="" holder_time="" now="" max_age="${PKMGR_SCRIPTS_LOCK_MAX_AGE:-7200}"
+  [ -L "$1" ] && return 0
+  read -r holder_pid holder_uid holder_time <"$1" 2>/dev/null || return 0
+  [[ "$holder_pid" =~ ^[0-9]+$ ]] && [[ "$holder_uid" =~ ^[0-9]+$ ]] && [[ "$holder_time" =~ ^[0-9]+$ ]] || return 0
+  now="$(date +%s)"
+  [ $((now - holder_time)) -gt "$max_age" ] && return 0
+  if [ "$EUID" -eq 0 ] || [ "$holder_uid" -eq "$EUID" ]; then
+    kill -0 "$holder_pid" 2>/dev/null || return 0
+  fi
+  return 1
+}
+# Root takes the lock. A stale lock is claimed by renaming it away first (only one racer's rename succeeds), re-checked, then the lock is recreated with O_EXCL; nothing existing is ever opened for writing
+__scripts_update_lock_acquire() {
+  local lock_file="" grab="" holder_pid=""
+  lock_file="$(__scripts_update_lock_file)" || return 75
+  __scripts_update_lock_write "$lock_file" && return 0
+  __scripts_update_lock_stale "$lock_file" || return 75
+  grab="$lock_file.stale.$$"
+  mv -f "$lock_file" "$grab" 2>/dev/null || return 75
+  if ! __scripts_update_lock_stale "$grab"; then
+    mv -n "$grab" "$lock_file" 2>/dev/null
+    rm -f "$grab" 2>/dev/null
     return 75
   fi
-  (
-    flock -n 9 || exit 75
-    "$@"
-  ) 9>"$SCRIPTS_UPDATE_LOCK"
+  rm -f "$grab" 2>/dev/null
+  __scripts_update_lock_write "$lock_file" || return 75
+  read -r holder_pid _ <"$lock_file" 2>/dev/null
+  [ "$holder_pid" = "$$" ] || return 75
+  return 0
+}
+# Non-root callers cannot write the lock, so they only check it and skip while root holds it
+__scripts_update_lock_probe() {
+  local lock_file=""
+  lock_file="$(__scripts_update_lock_file)" || return 0
+  [ -e "$lock_file" ] || [ -L "$lock_file" ] || return 0
+  __scripts_update_lock_stale "$lock_file" && return 0
+  return 75
+}
+__scripts_update_lock_release() {
+  local lock_file="" holder_pid=""
+  lock_file="$(__scripts_update_lock_file)" || return 0
+  read -r holder_pid _ <"$lock_file" 2>/dev/null
+  [ "$holder_pid" = "$$" ] && rm -f "$lock_file" 2>/dev/null
+  return 0
+}
+__scripts_update_run_locked() {
+  local run_status=0
+  if [ "$EUID" -eq 0 ]; then
+    __scripts_update_lock_acquire || return 75
+  else
+    __scripts_update_lock_probe || return 75
+  fi
+  "$@"
+  run_status=$?
+  [ "$EUID" -eq 0 ] && __scripts_update_lock_release
+  return "$run_status"
 }
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 __rm_rf() { sudo rm -Rf "$@"; }

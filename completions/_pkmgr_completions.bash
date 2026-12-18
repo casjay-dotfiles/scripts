@@ -17,7 +17,8 @@ _pkmgr() {
   ___findcmd() { find -L "${1:-$CONFDIR/}" -maxdepth ${3:-3} -type ${2:-f} 2>/dev/null | sed 's#'${1:-$CONFDIR}'##g' | grep '^' || return 1; }
   # Get available packages (cached for performance)
   __get_available_packages() {
-    local cache_file="/tmp/.pkmgr_pkg_cache"
+    local cache_file="${XDG_CACHE_HOME:-$HOME/.cache}/pkmgr/completion_pkg_cache"
+    mkdir -p "${cache_file%/*}" 2>/dev/null
     local cache_age=3600 # 1 hour cache
     if [[ -f "$cache_file" ]] && [[ $(($(date +%s) - $(stat -c %Y "$cache_file" 2>/dev/null || stat -f %m "$cache_file" 2>/dev/null || echo 0))) -lt $cache_age ]]; then
       cat "$cache_file"
@@ -104,6 +105,15 @@ _pkmgr() {
       ;;
     esac 2>/dev/null
   }
+  # Installed packages for a language package manager, used when completing "<lang> remove"
+  ___lang_installed_packages() {
+    case "$1" in
+    pip | python) command -v pip &>/dev/null && pip list 2>/dev/null | tail -n +3 | awk '{print $1}' ;;
+    gem | ruby) command -v gem &>/dev/null && gem list --local --no-versions 2>/dev/null ;;
+    npm | node) command -v npm &>/dev/null && npm list -g --depth=0 2>/dev/null | grep -E '├──|└──' | sed 's/.*── //;s/@.*//' ;;
+    lua) command -v luarocks &>/dev/null && luarocks list --porcelain 2>/dev/null | awk '{print $1}' | sort -u ;;
+    esac
+  }
   local CASJAYSDEVDIR="${CASJAYSDEVDIR:-/usr/local/share/CasjaysDev/scripts}"
   local cur prev words cword opts split
   local cur="${COMP_WORDS[$COMP_CWORD]}"
@@ -115,322 +125,123 @@ _pkmgr() {
   local SHOW_COMP_OPTS=""
   local FILEDIR=""
   local OPTS=""
-  local SHORTOPTS="-z -f"
+  local SHORTOPTS="-f"
   local LONGOPTS="--completions --config --debug --dir --help --options --no-color --version --silent "
-  local LONGOPTS+="--force --enable-aur --no-color --enable-log"
+  local LONGOPTS+="--force --enable-aur --enable-log"
   [[ " $LONGOPTS " == *" --color "* ]] || LONGOPTS+=" --color"
   [[ " $LONGOPTS " == *" --no-color "* ]] || LONGOPTS+=" --no-color"
   [[ " $LONGOPTS " == *" --raw "* ]] || LONGOPTS+=" --raw"
-  local ARRAY="keys check aliases available install remove list curl script dotfiles upgrade export import clean "
-  local ARRAY+="init makecache search required silent cpan perl pip python gem ruby npm yarn lua go reinstall bin info"
+  local ARRAY="search install remove reinstall upgrade update clean makecache list available check silent cpan perl pip python gem ruby npm node go lua "
+  local ARRAY+="dotfiles curl script keys cron aliases required init export import info bin version"
   local LIST=""
 
   _init_completion || return
-  if [[ "$prev" == "--color" ]]; then COMPREPLY=($(compgen -W "auto yes no" -- "$cur")); return 0; fi
 
   if [[ "$SHOW_COMP_OPTS" != "" ]]; then
     local SHOW_COMP_OPTS_SEP="${SHOW_COMP_OPTS//,/ }"
     compopt -o $SHOW_COMP_OPTS_SEP
   fi
 
-  # Check if --enable-aur is in the command line
-  local enable_aur=false
-  local cmd_index=1
-  for word in "${COMP_WORDS[@]:1}"; do
-    if [[ "$word" == "--enable-aur" ]]; then
-      enable_aur=true
-      ((cmd_index++))
-    elif [[ "$word" != -* ]]; then
-      break
+  # Find the command by skipping flags and the values of flags that take one, so flags may come before or after it
+  local enable_aur=false word="" skip="" subcmd="" subarg="" subpos=0 index=0
+  for ((index = 1; index < cword; index++)); do
+    word="${words[index]}"
+    if [[ -n "$skip" ]]; then
+      skip=""
+      continue
     fi
-  done
-
-  if [[ ${cur} == --* ]]; then
-    COMPREPLY=($(compgen -W '${LONGOPTS}' -- ${cur}))
-    return
-  elif [[ ${cur} == -* ]]; then
-    COMPREPLY=($(compgen -W '${SHORTOPTS}' -- ${cur}))
-    return
-  else
-    case "${COMP_WORDS[$cmd_index]:-$prev}" in
-    --options)
-      local prev="--options"
-      COMPREPLY=($(compgen -W '' -- "${cur}"))
-      ;;
-
-    --config)
-      local prev="--config"
-      COMPREPLY=($(compgen -W '' -- "${cur}"))
-      ;;
-
-    --help)
-      prev="--help"
-      COMPREPLY=($(compgen -W '' -- "${cur}"))
-      ;;
-
-    --version)
-      local prev="--version"
-      COMPREPLY=($(compgen -W '' -- "${cur}"))
-      ;;
-
-    --dir)
-      local prev="dir"
-      _filedir
-      return
-      ;;
-
-    --enable-aur)
-      local prev="--enable-aur"
-      # After --enable-aur, show available commands
-      COMPREPLY=($(compgen -W '${ARRAY}' -- "${cur}"))
-      ;;
-
-    keys)
-      local prev="keys"
-      [ $cword -le 2 ] && COMPREPLY=($(compgen -W 'broken remove init update reinstall wtf' -- "${cur}")) || COMPREPLY=($(compgen -W '' -- "${cur}"))
-      ;;
-
-    check)
-      local prev="check"
-      COMPREPLY=($(compgen -W '' -- "${cur}"))
-      ;;
-
-    available)
-      local prev="available"
-      COMPREPLY=($(compgen -W '' -- "${cur}"))
-      ;;
-
-    list)
-      local prev="list"
-      COMPREPLY=($(compgen -W '' -- "${cur}"))
-      ;;
-
-    search)
-      local prev="search"
-      if [[ ${COMP_CWORD} -ge 2 ]]; then
-        # Offer package name suggestions based on what's typed
-        local packages=$(__get_available_packages)
-        COMPREPLY=($(compgen -W "${packages}" -- "${cur}"))
-      fi
-      ;;
-
-    install)
-      local prev="install"
-      if [[ ${COMP_CWORD} -eq 2 ]]; then
-        local packages=$(__get_available_packages)
-        COMPREPLY=($(compgen -W "fix ${packages}" -- "${cur}"))
-      elif [[ ${COMP_CWORD} -ge 3 ]]; then
-        local packages=$(__get_available_packages)
-        COMPREPLY=($(compgen -W "${packages}" -- "${cur}"))
-      fi
-      ;;
-
-    remove)
-      local prev="remove"
-      if [[ ${COMP_CWORD} -ge 2 ]]; then
-        local packages=$(__get_installed_packages)
-        COMPREPLY=($(compgen -W "${packages}" -- "${cur}"))
-      fi
-      ;;
-
-    curl)
-      local prev="curl"
-      COMPREPLY=($(compgen -W '' -- "${cur}"))
-      ;;
-
-    dotfiles)
-      local prev="dotfiles"
-      COMPREPLY=($(compgen -W '' -- "${cur}"))
-      ;;
-
-    script)
-      local prev="script"
-      COMPREPLY=($(compgen -W '' -- "${cur}"))
-      ;;
-
-    upgrade)
-      local prev="upgrade"
-      COMPREPLY=($(compgen -W '' -- "${cur}"))
-      ;;
-
-    export)
-      local prev="export"
-      COMPREPLY=($(compgen -W '' -- "${cur}"))
-      ;;
-
-    clean)
-      local prev="clean"
-      COMPREPLY=($(compgen -W '' -- "${cur}"))
-      ;;
-
-    init)
-      local prev="init"
-      COMPREPLY=($(compgen -W '' -- "${cur}"))
-      ;;
-
-    makecache)
-      local prev="makecache"
-      COMPREPLY=($(compgen -W '' -- "${cur}"))
-      ;;
-
-    cpan | perl)
-      local prev="cpan"
-      if [[ ${COMP_CWORD} -eq 2 ]]; then
-        COMPREPLY=($(compgen -W 'install remove check' -- "${cur}"))
-      elif [[ ${COMP_CWORD} -ge 3 ]]; then
-        # For CPAN modules, we could list popular ones or leave empty for user input
-        COMPREPLY=($(compgen -W '' -- "${cur}"))
-      fi
-      ;;
-
-    pip | python)
-      local prev="pip"
-      if [[ ${COMP_CWORD} -eq 2 ]]; then
-        COMPREPLY=($(compgen -W 'install remove check' -- "${cur}"))
-      elif [[ ${COMP_CWORD} -ge 3 ]]; then
-        # For Python packages, offer common ones or use pip list for installed
-        if [[ "${COMP_WORDS[2]}" == "remove" ]] && command -v pip &>/dev/null; then
-          local packages=$(pip list 2>/dev/null | tail -n +3 | awk '{print $1}')
-          COMPREPLY=($(compgen -W "${packages}" -- "${cur}"))
-        fi
-      fi
-      ;;
-
-    gem | ruby)
-      local prev="gem"
-      if [[ ${COMP_CWORD} -eq 2 ]]; then
-        COMPREPLY=($(compgen -W 'install remove check' -- "${cur}"))
-      elif [[ ${COMP_CWORD} -ge 3 ]]; then
-        # For Ruby gems
-        if [[ "${COMP_WORDS[2]}" == "remove" ]] && command -v gem &>/dev/null; then
-          local packages=$(gem list --local --no-versions 2>/dev/null)
-          COMPREPLY=($(compgen -W "${packages}" -- "${cur}"))
-        fi
-      fi
-      ;;
-
-    npm | yarn)
-      local prev="npm"
-      if [[ ${COMP_CWORD} -eq 2 ]]; then
-        COMPREPLY=($(compgen -W 'install remove check' -- "${cur}"))
-      elif [[ ${COMP_CWORD} -ge 3 ]]; then
-        # For npm packages
-        if [[ "${COMP_WORDS[2]}" == "remove" ]] && command -v npm &>/dev/null; then
-          local packages=$(npm list -g --depth=0 2>/dev/null | grep -E '├──|└──' | sed 's/.*── //' | sed 's/@.*//')
-          COMPREPLY=($(compgen -W "${packages}" -- "${cur}"))
-        fi
-      fi
-      ;;
-
-    lua)
-      local prev="lua"
-      if [[ ${COMP_CWORD} -eq 2 ]]; then
-        COMPREPLY=($(compgen -W 'install remove check' -- "${cur}"))
-      elif [[ ${COMP_CWORD} -ge 3 ]]; then
-        # For Lua rocks
-        if [[ "${COMP_WORDS[2]}" == "remove" ]] && command -v luarocks &>/dev/null; then
-          local packages=$(luarocks list --porcelain 2>/dev/null | awk '{print $1}' | sort -u)
-          COMPREPLY=($(compgen -W "${packages}" -- "${cur}"))
-        fi
-      fi
-      ;;
-
-    go)
-      local prev="go"
-      if [[ ${COMP_CWORD} -eq 2 ]]; then
-        COMPREPLY=($(compgen -W 'install remove check' -- "${cur}"))
-      elif [[ ${COMP_CWORD} -ge 3 ]]; then
-        # Go modules are typically URLs, so no completion
-        COMPREPLY=($(compgen -W '' -- "${cur}"))
-      fi
-      ;;
-
-    silent)
-      local prev="silent"
-      if [[ ${COMP_CWORD} -eq 2 ]]; then
-        COMPREPLY=($(compgen -W 'install remove upgrade' -- "${cur}"))
-      elif [[ ${COMP_CWORD} -ge 3 ]] && [[ "${COMP_WORDS[2]}" == "install" ]]; then
-        local packages=$(__get_available_packages)
-        COMPREPLY=($(compgen -W "${packages}" -- "${cur}"))
-      elif [[ ${COMP_CWORD} -ge 3 ]] && [[ "${COMP_WORDS[2]}" == "remove" ]]; then
-        local packages=$(__get_installed_packages)
-        COMPREPLY=($(compgen -W "${packages}" -- "${cur}"))
-      fi
-      ;;
-
-    info)
-      local prev="info"
-      COMPREPLY=($(compgen -W '' -- "${cur}"))
-      ;;
-
-    version)
-      local prev="version"
-      COMPREPLY=($(compgen -W '' -- "${cur}"))
-      ;;
-
-    reinstall)
-      local prev="reinstall"
-      if [[ ${COMP_CWORD} -ge 2 ]]; then
-        local packages=$(__get_installed_packages)
-        COMPREPLY=($(compgen -W "${packages}" -- "${cur}"))
-      fi
-      ;;
-
-    required)
-      local prev="required"
-      COMPREPLY=($(compgen -W '' -- "${cur}"))
-      ;;
-
-    aliases)
-      local prev="aliases"
-      COMPREPLY=($(compgen -W '--save' -- "${cur}"))
-      ;;
-
-    bin)
-      local prev="bin"
-      COMPREPLY=($(compgen -W '' -- "${cur}"))
-      ;;
-
-    import)
-      local prev="import"
-      _filedir
-      ;;
-
+    case "$word" in
+    --dir | --color | --completions) skip="yes" ;;
+    --enable-aur) enable_aur=true ;;
+    -*) ;;
     *)
-      if [[ -n "$FILEDIR" ]]; then _filedir; fi
-      if [[ "$ARRAY" = "show__none" ]]; then
-        COMPREPLY=($(compgen -W '' -- "${cur}"))
-      elif [[ "$ARRAY" = "show__filedir" ]]; then
-        _filedir
-      elif [[ "$ARRAY" = "show__commands" ]]; then
-        COMPREPLY=($(compgen -c -- "${cur}"))
-      elif [ "$ARRAY" != "" ]; then
-        COMPREPLY=($(compgen -W '${ARRAY}' -- "${cur}"))
-      elif [ -n "$OPTS" ]; then
-        COMPREPLY=($(compgen -W '${OPTS}' -- "${cur}"))
+      if [[ -z "$subcmd" ]]; then
+        subcmd="$word"
       else
-        COMPREPLY=($(compgen -W '${ARRAY}' -- "${cur}"))
-      # elif [[ ${cword} -gt 2 ]]; then
-      #   return
-      # elif [[ ${cword} == 2 ]]; then
-      #   _filedir
-      #   compopt -o nospace
-      #   return
-      # elif [[ $cword -eq 1 ]]; then
-      #   COMPREPLY=($(compgen -W '{a..z}{a..z}' -- "${cur}"))
-      #   compopt -o nospace
-      #   return
+        [[ $subpos -eq 0 ]] && subarg="$word"
+        subpos=$((subpos + 1))
       fi
       ;;
     esac
+  done
+
+  # Flag values come first, wherever the flag sits on the line
+  case "$prev" in
+  --dir)
+    _filedir -d
+    return
+    ;;
+  --color)
+    COMPREPLY=($(compgen -W 'auto yes no' -- "${cur}"))
+    return
+    ;;
+  --completions)
+    COMPREPLY=($(compgen -W 'short long array list' -- "${cur}"))
+    return
+    ;;
+  esac
+
+  if [[ "$subcmd" == "aliases" && ${cur} == --* ]]; then
+    COMPREPLY=($(compgen -W '--save' -- "${cur}"))
+    return
+  elif [[ ${cur} == --* ]]; then
+    COMPREPLY=($(compgen -W '${LONGOPTS}' -- "${cur}"))
+    return
+  elif [[ ${cur} == -* ]]; then
+    COMPREPLY=($(compgen -W '${SHORTOPTS}' -- "${cur}"))
+    return
   fi
-  #
-  # [[ ${cword} == 2 ]] && _filedir && compopt -o nospace
-  # [[ $COMP_CWORD -eq 2 ] && COMPREPLY=($(compgen -W '{a..z} {A..Z} {0..9}' -o nospace -- "${cur}"))
-  # [[ $COMP_CWORD -eq 3 ] && COMPREPLY=($(compgen -W '$(_filedir)' -o filenames -o dirnames -- "${cur}"))
-  # [[ $COMP_CWORD -gt 3 ] && COMPREPLY=($(compgen -W '' -- "${cur}"))
-  #prev=""
-  #compopt -o nospace
+
+  local packages=""
+  case "$subcmd" in
+  "")
+    COMPREPLY=($(compgen -W '${ARRAY}' -- "${cur}"))
+    ;;
+  install)
+    packages="$(__get_available_packages)"
+    if [[ $subpos -eq 0 ]]; then
+      COMPREPLY=($(compgen -W "fix ${packages}" -- "${cur}"))
+    else
+      COMPREPLY=($(compgen -W "${packages}" -- "${cur}"))
+    fi
+    ;;
+  search)
+    packages="$(__get_available_packages)"
+    COMPREPLY=($(compgen -W "${packages}" -- "${cur}"))
+    ;;
+  remove | reinstall | check)
+    packages="$(__get_installed_packages)"
+    COMPREPLY=($(compgen -W "${packages}" -- "${cur}"))
+    ;;
+  list | import | script)
+    _filedir
+    ;;
+  keys)
+    [[ $subpos -eq 0 ]] && COMPREPLY=($(compgen -W 'broken remove init update reinstall wtf' -- "${cur}"))
+    ;;
+  cron)
+    [[ $subpos -eq 0 ]] && COMPREPLY=($(compgen -W 'add remove run' -- "${cur}"))
+    ;;
+  silent)
+    if [[ $subpos -eq 0 ]]; then
+      COMPREPLY=($(compgen -W 'install remove upgrade' -- "${cur}"))
+    elif [[ "$subarg" == "install" ]]; then
+      packages="$(__get_available_packages)"
+      COMPREPLY=($(compgen -W "${packages}" -- "${cur}"))
+    elif [[ "$subarg" == "remove" ]]; then
+      packages="$(__get_installed_packages)"
+      COMPREPLY=($(compgen -W "${packages}" -- "${cur}"))
+    fi
+    ;;
+  cpan | perl | pip | python | gem | ruby | npm | node | lua | go)
+    if [[ $subpos -eq 0 ]]; then
+      COMPREPLY=($(compgen -W 'install remove check' -- "${cur}"))
+    elif [[ "$subarg" == "remove" ]]; then
+      packages="$(___lang_installed_packages "$subcmd")"
+      COMPREPLY=($(compgen -W "${packages}" -- "${cur}"))
+    fi
+    ;;
+  esac
   $split && return
 } &&
   # - - - - - - - - - - - - - - - - - - - - - - - - -

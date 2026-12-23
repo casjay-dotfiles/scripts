@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # shellcheck shell=bash
 # - - - - - - - - - - - - - - - - - - - - - - - - -
-##@Version           :  202612231800-git
+##@Version           :  202612231802-git
 # @@Author           :  Jason Hempstead
 # @@Contact          :  git-admin@casjaysdev.pro
 # @@License          :  LICENSE.md
@@ -21,7 +21,7 @@
 # shellcheck disable=SC1001,SC1003,SC2001,SC2003,SC2016,SC2031,SC2090,SC2115,SC2120,SC2155,SC2199,SC2229,SC2317,SC2329
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 # script variables
-VERSION="202612231800-git"
+VERSION="202612231802-git"
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 # setup debugging - https://www.gnu.org/software/bash/manual/html_node/The-Set-Builtin.html
 if [ -f "/config/.debug" ] && [ -z "$DEBUGGER_OPTIONS" ]; then
@@ -822,6 +822,21 @@ __proc_running() {
   return 1
 }
 # - - - - - - - - - - - - - - - - - - - - - - - - -
+# a PID file owner started before the file was written; a reused PID started after it
+__pid_file_alive() {
+  local file="$1" pid stat btime mtime ticks
+  [ -f "$file" ] || return 1
+  { read -r pid <"$file"; } 2>/dev/null || [ -n "$pid" ] || return 1
+  [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null || return 1
+  { read -r stat <"/proc/$pid/stat"; } 2>/dev/null || return 1
+  # fields after the command name; index 19 is starttime in USER_HZ (100) ticks
+  read -r -a ticks <<<"${stat##*) }"
+  btime="$(awk '$1 == "btime" { print $2 }' /proc/stat 2>/dev/null)"
+  mtime="$(stat -c %Y "$file" 2>/dev/null)"
+  [ -n "$btime" ] && [ -n "$mtime" ] || return 0
+  [ $((btime + ticks[19] / 100)) -le $((mtime + 1)) ]
+}
+# - - - - - - - - - - - - - - - - - - - - - - - - -
 # check if process is already running
 __proc_check() {
   # Skip process check for one-shot/configuration services
@@ -837,16 +852,15 @@ __proc_check() {
   check_result=1
   if __proc_running "$cmd_name"; then
     check_result=0
+    local found
+    found="$(pgrep -x -n "$cmd_name" 2>/dev/null)" && echo "$found" >"$SERVICE_PID_FILE"
+  elif __pid_file_alive "$SERVICE_PID_FILE"; then
+    check_result=0
   elif [ -f "$SERVICE_PID_FILE" ]; then
-    local pid_from_file
-    pid_from_file=$(<"$SERVICE_PID_FILE") 2>/dev/null
-    if [ -n "$pid_from_file" ] && kill -0 "$pid_from_file" 2>/dev/null; then
-      check_result=0
-    fi
+    rm -f "$SERVICE_PID_FILE"
   fi
   if [ $check_result -eq 0 ]; then
     SERVICE_IS_RUNNING="yes"
-    pgrep -x -n "$cmd_name" >"$SERVICE_PID_FILE" 2>/dev/null || true
     return 0
   else
     return 1

@@ -7,4 +7,3 @@
 - bin/setupmgr: replace `echo | cut` in GPU and desktop detection with parameter expansion
 - bin/setupmgr: fix lines over 180 characters and needlessly split statements (script-lint findings)
 - templates/scripts/functions/docker-entrypoint: pre-existing script-lint findings (missing `local`, `su_cmd` naming, `grep -Eq` without `--`, `return 10` exit code, one long line, needless line splits)
-- templates/scripts/functions/docker-entrypoint: `__proc_check` PID-file fallback trusts any live PID, so a stale file whose PID was reused after a restart reads as already running

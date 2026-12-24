@@ -8,5 +8,4 @@
 - bin/setupmgr: fix lines over 180 characters and needlessly split statements (script-lint findings)
 - templates/scripts/functions/docker-entrypoint: `su_cmd` lacks the `__` prefix and helpers return 10 for errors; left because service scripts in image repos call them
 - bin/composemgr: `remove` deletes every `/srv/$USER` bind-mount path named in the compose file, including ones shared with other projects (left as it has always worked)
-- templates/env/docker/mariadb.sh: `MARIADB_INITDB_SKIP_TZINFO="${MARIADB_INITDB_SKIP_TZINFO}:-"` has the `:-` outside the braces, so the value always ends in `:-`
-- templates/env/docker/webservers.sh: `CADDY_CONFIG_FILE` defaults from `CHEROKEE_CONFIG_FILE` instead of `CADDY_CONFIG_FILE`
+- templates/scripts/functions/docker-entrypoint: `__set_env_defaults` sets `SSL_DIR` from `SSL_CONTAINER_DIR` or `/config/ssl`, so `-e SSL_DIR=` is ignored (kept from the old `ssl.sh`)

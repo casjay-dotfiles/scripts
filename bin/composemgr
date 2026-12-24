@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # shellcheck shell=bash
 # - - - - - - - - - - - - - - - - - - - - - - - - -
-##@Version           :  202611291135-git
+##@Version           :  202612240810-git
 # @@Author           :  Jason Hempstead
 # @@Contact          :  jason@casjaysdev.pro
 # @@License          :  WTFPL
@@ -10,7 +10,7 @@
 # @@Created          :  Friday, Nov 01, 2024 16:56 EDT
 # @@File             :  composemgr
 # @@Description      :
-# @@Changelog        :  Add explicit --migrate for /var/lib/srv/*/composemgr; fix nginx proxy filename detection
+# @@Changelog        :  Fix project arguments, argument passthrough and data loss on reinstall, remove and migrate
 # @@TODO             :  Better documentation
 # @@Other            :
 # @@Resource         :
@@ -21,7 +21,7 @@
 # shellcheck disable=SC1003,SC2016,SC2031,SC2120,SC2155,SC2199,SC2317,SC2329,SC2063
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 APPNAME="${0##*/}"
-VERSION="202611291135-git"
+VERSION="202612240810-git"
 USER="${SUDO_USER:-$USER}"
 RUN_USER="${RUN_USER:-$USER}"
 USER_HOME="${USER_HOME:-$HOME}"
@@ -171,7 +171,7 @@ __printf_opts() { printf_purple "$1"; }
 __printf_line() { printf_cyan "$1"; }
 __get_window_size() {
   local terminal_size="" detected_lines="" detected_cols="" cols="${COLUMNS:-80}" lines="${LINES:-24}"
-  if [ -r /dev/tty ]; then terminal_size="$(stty size </dev/tty 2>/dev/null)"; fi
+  if [ -r /dev/tty ]; then terminal_size="$( (stty size </dev/tty) 2>/dev/null)"; fi
   if [ -n "$terminal_size" ]; then read -r detected_lines detected_cols <<<"$terminal_size"; fi
   if [[ "$detected_cols" =~ ^[0-9]+$ ]]; then cols=$((10#$detected_cols)); fi
   if [[ "$detected_lines" =~ ^[0-9]+$ ]]; then lines=$((10#$detected_lines)); fi
@@ -329,11 +329,11 @@ services:
       - 'cloudflare.hostname=${name}.\${CLOUDFLARE_ZONE_NAME:-}'
       - 'traefik.http.routers.${name}-app.entrypoints=http'
       - 'traefik.http.routers.${name}-app-secure.tls=true'
-      - 'traefik.http.routers.${name}-app.rule=Host(\$(\${BASE_HOST_NAME:-\$HOSTNAME}))'
+      - 'traefik.http.routers.${name}-app.rule=Host(\`\${BASE_HOST_NAME:-\$HOSTNAME}\`)'
       - 'traefik.http.middlewares.${name}-app-https-redirect.redirectscheme.scheme=https'
       - 'traefik.http.routers.${name}-app.middlewares=${name}-app-https-redirect'
       - 'traefik.http.routers.${name}-app-secure.entrypoints=https'
-      - 'traefik.http.routers.${name}-app-secure.rule=Host(\$(\${BASE_HOST_NAME:-\$HOSTNAME}))'
+      - 'traefik.http.routers.${name}-app-secure.rule=Host(\`\${BASE_HOST_NAME:-\$HOSTNAME}\`)'
       - 'traefik.http.routers.${name}-app-secure.tls.certresolver=cloudflare'
       - 'traefik.http.routers.${name}-app-secure.service=${name}-app'
       - 'traefik.http.services.${name}-app.loadbalancer.server.port=3000'
@@ -393,7 +393,7 @@ __ensure_networks() {
   local exitCode=0
   for network in ${COMPOSEMGR_NETWORKS//,/ }; do
     [ -n "$network" ] || continue
-    if [[ "$dockerNetworks" != *"$network"* ]]; then
+    if ! grep -qxF -- "$network" <<<"$dockerNetworks"; then
       docker network create "$network" >/dev/null 2>&1 || exitCode=1
     fi
   done
@@ -415,12 +415,12 @@ __help() {
   __printf_line "remove [project]                       - Remove docker-compose project"
   __printf_line "up [project]                           - Start containers"
   __printf_line "down [project]                         - Stop containers"
-  __printf_line "ps                                     - List running containers"
-  __printf_line "logs                                   - Display container logs"
+  __printf_line "ps [args]                              - List running containers"
+  __printf_line "logs [args]                            - Display container logs"
   __printf_line "restart                                - Restart containers"
   __printf_line "new [project]                          - Create new docker-compose project"
   __printf_line "edit [file]                            - Edit compose file"
-  __printf_line "show [file]                            - Show compose file contents"
+  __printf_line "show [file|project]                    - Show compose file contents"
   __printf_line "env                                    - Update environment file"
   __printf_line "get [url]                              - Download compose file"
   __printf_line "generate [dir]                         - Generate compose.yaml"
@@ -647,7 +647,7 @@ __resolve_install_source() {
   fi
 }
 __get_image_name() { grep -sR 'image: ' "$COMPOSEMGR_CWD" | sed "s|.*image: ||g;s|\"||g;s|'||g;s|:.*||g"; }
-__private_key() { openssl ecparam --name secp256k1 --genkey --noout --outform DER | tail --bytes=+8 | head --bytes=32 | xxd --plain --cols 32; }
+__private_key() { openssl ecparam --name secp256k1 --genkey --noout --outform DER | tail --bytes=+8 | head --bytes=32 | xxd -p -c 32; }
 __get_project_dir() { grep -R -- '-.*/' "$COMPOSEMGR_DOCKER_COMPOSE_FILE_NAME" | sed "s|.*- ||g;s|'||g;s|\"||g;s|:.*||g" | grep -v '=' | grep -- "^/srv/$USER" | grep -v '^$' | tr '\n' ','; }
 __generate_password() { head -n128 '/dev/urandom' | tr -dc "${2:-_abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789}" | tr -d '[:space:]\042\047\134' | fold -w "${1:-32}" 2>/dev/null | head -n 1; }
 __generate_hash_pass() { head -n128 /dev/urandom | tr -dc ${2:-_abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789} | head -c "${1:-32}" | openssl passwd -1 -salt $(openssl rand -base64 6) --stdin; }
@@ -703,8 +703,13 @@ __detect_host_ip() {
 }
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 __update_env_file() {
-  local file="${1:-$COMPOSEMGR_CONFIG_DIR/$COMPOSEMGR_DOCKER_COMPOSE_FILE_NAME}"
-  local directory="$(dirname -- "${1:-$COMPOSEMGR_CONFIG_DIR/$COMPOSEMGR_DOCKER_COMPOSE_FILE_NAME}")"
+  local file="${1:-$COMPOSEMGR_CONFIG_DIR/compose.env}"
+  local directory="${file%/*}"
+  local caller_host="$BASE_HOST_NAME" caller_proxy="$NGINX_PROXY_URL"
+  # older versions wrote the global environment to compose.yaml
+  if [ -z "$1" ] && [ ! -f "$file" ] && [ -f "$COMPOSEMGR_CONFIG_DIR/compose.yaml" ]; then
+    mv -f "$COMPOSEMGR_CONFIG_DIR/compose.yaml" "$file"
+  fi
   [ -f "$directory/.composemgr" ] && . "$directory/.composemgr"
   if [ -f "$directory/.composemgr" ] && [ "$COMPOSEMGR_ENV_ENABLED" != "yes" ]; then touch "$directory/.composemgr" && return; fi
   NGINX_PROXY_URL="${NGINX_PROXY_URL:-$(grep -sh 'nginx proxy address' "$COMPOSEMGR_CWD/$COMPOSEMGR_DOCKER_COMPOSE_FILE_NAME" | awk -F '-' '{print $2}' | sed 's| ||g' | grep '^' || false)}"
@@ -795,7 +800,7 @@ export APP_TEMP_PASS="${APP_TEMP_PASS:-}"
 #
 export APP_API_TOKEN="${APP_API_TOKEN:-}"
 #
-export APP_BASE64_TOKEN="${APP_JWT_TOKEN:-}"
+export APP_BASE64_TOKEN="${APP_BASE64_TOKEN:-}"
 export APP_SECRET_KEY="${APP_SECRET_KEY:-}"
 export APP_SECRET_TOKEN_16="${APP_SECRET_TOKEN_16:-}"
 export APP_SECRET_TOKEN_32="${APP_SECRET_TOKEN_32:-}"
@@ -835,6 +840,10 @@ export CLOUDFLARED_NETWORK_NAME="${CLOUDFLARED_NETWORK_NAME:-cloudflared}"
 export TRUSTED_PROXIES=127.0.0.0/8,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16
 
 EOF
+  if [ "$file" = "$COMPOSEMGR_CONFIG_DIR/compose.env" ]; then
+    BASE_HOST_NAME="$caller_host"
+    NGINX_PROXY_URL="$caller_proxy"
+  fi
   if [ -f "$file" ]; then
     printf_green "$file has been updated/created"
     if [ -f "$COMPOSEMGR_DEFAULT_ENV_FILE" ]; then . "$COMPOSEMGR_DEFAULT_ENV_FILE"; fi
@@ -879,10 +888,11 @@ __docker_compose_cmd() {
 }
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 __is_docker_compose() {
-  if [ -f "docker-compose.yaml" ] || [ -f "docker-compose.yml" ] || [ -f "compose.yml" ] || [ -f "compose.yaml" ]; then
-    [ -f "$COMPOSEMGR_CWD/.env" ] && . "$COMPOSEMGR_CWD/.env"
-    [ -f "$COMPOSEMGR_CWD/app.env" ] && . "$COMPOSEMGR_CWD/app.env"
-    [ -f "$COMPOSEMGR_CWD/$COMPOSEMGR_DEFAULT_ENV_FILE" ] && . "$COMPOSEMGR_CWD/$COMPOSEMGR_DEFAULT_ENV_FILE"
+  local dir="${1:-$COMPOSEMGR_CWD}"
+  if [ -f "$dir/docker-compose.yaml" ] || [ -f "$dir/docker-compose.yml" ] || [ -f "$dir/compose.yml" ] || [ -f "$dir/compose.yaml" ]; then
+    [ -f "$dir/.env" ] && . "$dir/.env"
+    [ -f "$dir/app.env" ] && . "$dir/app.env"
+    [ -f "$dir/$COMPOSEMGR_DEFAULT_ENV_FILE" ] && . "$dir/$COMPOSEMGR_DEFAULT_ENV_FILE"
     return 0
   else
     return 1
@@ -916,13 +926,14 @@ __init_dir() {
   local domainName="$(hostname -d | grep -- '\..*' || echo "$HOSTNAME")"
   [ -n "$COMPOSEMGR_DEFAULT_PROJECT_NAME" ] && working_dir="$COMPOSEMGR_DEFAULT_PROJECT_DIR/$COMPOSEMGR_DEFAULT_PROJECT_NAME"
   export COMPOSEMGR_CWD="$workDir"
-  is_docker_app_running="${is_docker_app_running:-$([ -d "$workDir" ] && composemgr --dir "$workDir" ps 2>/dev/null | grep -v -- '^NAME  ' | grep -- '^' || false)}"
+  [ -n "$is_docker_app_running" ] || is_docker_app_running="$([ -d "$workDir" ] && composemgr --dir "$workDir" ps 2>/dev/null |
+    grep -vE -- '^NAME  |No containers are running' || false)"
   [ -n "$is_docker_app_running" ] && printf_yellow "Stopping the containers for app: $repo_name" && composemgr --dir "$workDir" down >/dev/null 2>&1
   if [ "$kind" = "file" ]; then
     mkdir -p "$workDir"
     if __cd "$workDir" && __retrieve_compose "$clone_url"; then
       __get_docker_compose "$workDir"
-      if [ ! -f "$workDir/app.env" ] || [ -s "$workDir/app.env" ]; then
+      if [ ! -s "$workDir/app.env" ]; then
         cat <<EOF >"$workDir/app.env"
 # Docker Compose Global env
 TZ="${TZ:-}"
@@ -958,10 +969,17 @@ EOF
     printf_green "Testing repo: $clone_url"
     if __curl -q -LSsfI "$clone_url" -o /dev/null >/dev/null 2>&1; then
       [ -d "$workDir" ] && mkdir -p "$tmpdir" && cp -Rfa "$workDir/." "$tmpdir/" && rm -Rf "$workDir"
-      [ -f "$tmpdir/docker-compose.yaml" ] && rm -Rf "$tmpdir/docker-compose.yaml"
       printf_cyan "Cloning $clone_url to $workDir"
       git clone "$clone_url" "$workDir" -q >/dev/null 2>&1
       exitCode=$?
+      if [ $exitCode -ne 0 ] && [ -d "$tmpdir" ]; then
+        printf_red "Clone failed, restoring $workDir"
+        mkdir -p "$workDir" && cp -Rfa "$tmpdir/." "$workDir/" && rm -Rf "$tmpdir"
+        [ -d "$tmpdir" ] && printf_red "Restore failed, your files are in $tmpdir"
+        [ -n "$is_docker_app_running" ] && composemgr --dir "$workDir" up >/dev/null 2>&1
+        return $exitCode
+      fi
+      [ -f "$tmpdir/docker-compose.yaml" ] && rm -Rf "$tmpdir/docker-compose.yaml"
     else
       printf_red "Testing of the repo has failed: Make sure it exists and is public"
       return 1
@@ -976,7 +994,10 @@ EOF
       fi
     fi
     if [ $exitCode -eq 0 ]; then
-      [ -d "$tmpdir" ] && cp -Rfa "$tmpdir/." "$workDir/"
+      if [ -d "$tmpdir" ] && ! cp -Rfa "$tmpdir/." "$workDir/"; then
+        printf_red "Restore failed, your files are in $tmpdir"
+        return 1
+      fi
       if \cd "$workDir"; then
         __get_docker_compose "$workDir"
         if [ ! -f "$workDir/$COMPOSEMGR_DEFAULT_ENV_FILE" ]; then
@@ -987,7 +1008,7 @@ EOF
           fi
           __update_env_file "$workDir/$COMPOSEMGR_DEFAULT_ENV_FILE" >/dev/null
         fi
-        if [ ! -f "$workDir/app.env" ] || [ -s "$workDir/app.env" ]; then
+        if [ ! -s "$workDir/app.env" ]; then
           cat <<EOF >"$workDir/app.env"
 # Docker Compose Global env
 TZ="${TZ:-}"
@@ -1050,15 +1071,17 @@ __install_files() {
   local repo_name="${COMPOSEMGR_PROJECT_NAME:-$INSTALL_NAME}"
   local dockerNetworks="$(__get_docker_networks)"
   local dotenvFile="no"
+  local is_docker_app_running=""
   working_dir="$COMPOSEMGR_DEFAULT_PROJECT_DIR/$repo_name"
   [ -n "$COMPOSEMGR_DEFAULT_PROJECT_NAME" ] && working_dir="$COMPOSEMGR_DEFAULT_PROJECT_DIR/$COMPOSEMGR_DEFAULT_PROJECT_NAME"
-  is_docker_app_running="${is_docker_app_running:-$([ -d "$working_dir" ] && composemgr --dir "$working_dir" ps 2>/dev/null | grep -v -- '^NAME  ' | grep -- '^' || false)}"
-  if ! __is_docker_compose; then COMPOSEMGR_FIRST_RUN="yes"; fi
+  [ -n "$is_docker_app_running" ] || is_docker_app_running="$([ -d "$working_dir" ] && composemgr --dir "$working_dir" ps 2>/dev/null |
+    grep -vE -- '^NAME  |No containers are running' || false)"
+  if ! __is_docker_compose "$working_dir"; then COMPOSEMGR_FIRST_RUN="yes"; fi
   if __init_dir "$repo_name" "$INSTALL_URL" "$INSTALL_KIND"; then
     __cd "$working_dir" || return 1
     if __get_docker_compose "$working_dir"; then
       for docker_network in proxy cloudflare databases; do
-        if [[ "$dockerNetworks" != *"$docker_network"* ]]; then
+        if ! grep -qxF -- "$docker_network" <<<"$dockerNetworks"; then
           printf_green "Creating docker network: $docker_network" && docker network create $docker_network >/dev/null 2>&1
         fi
       done
@@ -1091,19 +1114,19 @@ __compose_up() {
     if [ "$COMPOSEMGR_INIT" = "yes" ]; then
       printf_read_question "2" "Would you like to edit the $COMPOSEMGR_DEFAULT_ENV_FILE file? [y/N]" "1" "defdotenv" "-s"
       if printf_answer_yes "$defdotenv"; then
-        "$EDITOR" "$COMPOSEMGR_CWD/$COMPOSEMGR_DEFAULT_ENV_FILE"
+        "${EDITOR:-vi}" "$COMPOSEMGR_CWD/$COMPOSEMGR_DEFAULT_ENV_FILE"
         wait $!
       fi
       [ -f "$COMPOSEMGR_CWD/$COMPOSEMGR_DEFAULT_ENV_FILE" ] && . "$COMPOSEMGR_CWD/$COMPOSEMGR_DEFAULT_ENV_FILE"
       printf_read_question "2" "Would you like to edit the app.env file? [y/N]" "1" "appdotenv" "-s"
       if printf_answer_yes "$appdotenv"; then
-        "$EDITOR" "$COMPOSEMGR_CWD/app.env"
+        "${EDITOR:-vi}" "$COMPOSEMGR_CWD/app.env"
         wait $!
       fi
       [ -f "$COMPOSEMGR_CWD/app.env" ] && . "$COMPOSEMGR_CWD/app.env"
       printf_read_question "2" "Would you like to edit the $COMPOSEMGR_DOCKER_COMPOSE_FILE_NAME file? [y/N]" "1" "compose" "-s"
       if printf_answer_yes "$compose"; then
-        "$EDITOR" "$COMPOSEMGR_CWD/$COMPOSEMGR_DOCKER_COMPOSE_FILE_NAME"
+        "${EDITOR:-vi}" "$COMPOSEMGR_CWD/$COMPOSEMGR_DOCKER_COMPOSE_FILE_NAME"
         wait $!
       fi
     fi
@@ -1125,8 +1148,15 @@ __remove_files() {
   local retVal=0
   local exitCode=0
   local dir="" file=""
+  case "$COMPOSEMGR_CWD" in
+  "" | / | "$(realpath "$HOME")" | "$(realpath "/srv/$USER")" | "$(realpath "$COMPOSEMGR_DEFAULT_PROJECT_DIR")")
+    printf_red "Refusing to remove $COMPOSEMGR_CWD" >&2
+    return 1
+    ;;
+  esac
+  __get_docker_compose "$COMPOSEMGR_CWD" || return 1
   local pname="$(__project_name "$1")"
-  local directories="$(eval echo $(__get_project_dir) | sed 's|/srv/'$USER'/docker,||g' | tr ',' '\n')"
+  local directories="$(__get_project_dir | sed 's|/srv/'$USER'/docker,||g' | tr ',' '\n')"
   local files="$(ls -A "$COMPOSEMGR_CWD" | grep -Ev "$COMPOSEMGR_DOCKER_COMPOSE_FILE_NAME|$COMPOSEMGR_DEFAULT_ENV_FILE$|app.env$")"
   if __compose_down "$1"; then
     printf_blue "Removing the directories for $pname"
@@ -1135,6 +1165,8 @@ __remove_files() {
     if [ -n "$directories" ]; then for dir in $directories; do [ -e "$dir" ] && { __rmf "${dir:?}" || retVal=$((retVal + 1)); }; done; fi
     if [ -n "$files" ]; then for file in $files; do [ -e "$COMPOSEMGR_CWD/$file" ] && { __rmf "$COMPOSEMGR_CWD/$file" || retVal=$((retVal + 1)); }; done; fi
     if [ -d "$COMPOSEMGR_CWD" ]; then __rmf "$COMPOSEMGR_CWD" || retVal=$((retVal + 1)); fi
+  else
+    retVal=1
   fi
   exitCode=$((exitCode + retVal))
   return $exitCode
@@ -1157,22 +1189,30 @@ __compose_down() {
 __compose_logs() {
   local exitCode=0
   if __is_docker_compose; then
-    __docker_compose_cmd logs -f
+    __docker_compose_cmd logs -f "$@"
     exitCode=$?
+  else
+    printf_red "Can not find a valid compose file in $COMPOSEMGR_CWD" >&2
+    exitCode=1
   fi
   return $exitCode
 }
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 __compose_edit() {
-  if [ -f "$COMPOSEMGR_CWD/$1" ]; then
-    eval $EDITOR "$COMPOSEMGR_CWD/$1"
+  local file=""
+  if [ -n "$1" ] && [ -f "$COMPOSEMGR_CWD/$1" ]; then
+    file="$COMPOSEMGR_CWD/$1"
   elif [ -f "$1" ]; then
-    eval $EDITOR "$1"
-  elif __get_docker_compose "$1"; then
-    eval $EDITOR "$COMPOSEMGR_CWD/$COMPOSEMGR_DOCKER_COMPOSE_FILE_NAME"
+    file="$1"
+  elif [ -z "$1" ] || [ -d "$1" ]; then
+    __get_docker_compose "${1:-$COMPOSEMGR_CWD}" || return 1
+    file="$PWD/$COMPOSEMGR_DOCKER_COMPOSE_FILE_NAME"
+  elif [[ "$1" == /* ]]; then
+    file="$1"
   else
-    return 1
+    file="$COMPOSEMGR_CWD/$1"
   fi
+  eval "${EDITOR:-vi}" '"$file"'
 }
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 __is_number_even() {
@@ -1228,7 +1268,7 @@ __generate_nginx_proxy() {
   # Detect the actual compose file name (compose.yaml, docker-compose.yml, etc.) instead of
   # assuming docker-compose.yaml, which silently finds nothing on every other naming convention.
   __get_docker_compose "$COMPOSEMGR_CWD" || return 1
-  local nginx_app_name="$(grep -sh 'container_name' "$COMPOSEMGR_CWD/$COMPOSEMGR_DOCKER_COMPOSE_FILE_NAME" | sed "s|.*container_name: ||g;s|\"||g;s|'||g")"
+  local nginx_app_name="$(grep -sh -- 'container_name' "$COMPOSEMGR_CWD/$COMPOSEMGR_DOCKER_COMPOSE_FILE_NAME" | sed "s|.*container_name: ||g;s|\"||g;s|'||g" | head -n1)"
   export NGINX_PROXY_URL="$nginx_proxy_url"
   __cmd_exists nginx || printf_exit "The command nginx was not found"
   __cmd_exists gen-nginx || printf_exit "The command gen-nginx was not found"
@@ -1247,7 +1287,7 @@ __backup() {
   local databases=""
   local year="$(date +'%Y')"
   local date="$(date +'%m-%d')"
-  local backup_ext="$(date +'%%H-%M').tar.gz"
+  local backup_ext="$(date +'%H-%M').tar.gz"
   local name="${COMPOSEMGR_PROJECT_NAME:-$1}"
   local name="${name:-${COMPOSEMGR_CWD##*/}}"
   local backup_dir="$COMPOSEMGR_CONFIG_DIR/backups/$year/$date"
@@ -1278,14 +1318,11 @@ __rmf() {
   local retVal="0"
   for file in "$@"; do
     if [ -e "$file" ]; then
-      if __can_i_sudo; then
+      printf_green "Deleting the $file"
+      retVal=0
+      if ! rm -Rf "$file" 2>/dev/null; then
         printf_yellow "Deleting $file using sudo"
-        sudo rm -Rf "$file" 2>/dev/null
-        retVal=$?
-      else
-        printf_green "Deleting the $file"
-        rm -Rf "$file" 2>/dev/null
-        retVal=$?
+        sudo -n rm -Rf "$file" 2>/dev/null || retVal=1
       fi
       eCode=$((retVal + eCode))
     fi
@@ -1305,6 +1342,63 @@ __new_project() {
   else
     printf_exit "Failed to create new project in $project_dir"
   fi
+}
+# - - - - - - - - - - - - - - - - - - - - - - - - -
+# switch to the project named on the command line: a directory or an installed project
+__select_project() {
+  local target="$1"
+  [ -n "$target" ] || return 0
+  if [ ! -d "$target" ]; then
+    target="$COMPOSEMGR_DEFAULT_PROJECT_DIR/$1"
+    [ -d "$target" ] || printf_exit "No such project: $1"
+  fi
+  COMPOSEMGR_CWD="$(realpath "$target")"
+  export COMPOSEMGR_CWD
+  __cd "$COMPOSEMGR_CWD"
+}
+# - - - - - - - - - - - - - - - - - - - - - - - - -
+# arguments after a docker compose command are not ours to parse
+OWN_ARGS=() PASS_ARGS=()
+__split_passthrough() {
+  OWN_ARGS=() PASS_ARGS=()
+  while [ $# -gt 0 ]; do
+    case "$1" in
+    --dir | --project | --name | --color | --completions)
+      OWN_ARGS+=("$1")
+      [ $# -gt 1 ] && OWN_ARGS+=("$2") && shift
+      shift
+      ;;
+    --) OWN_ARGS+=("$@") && return 0 ;;
+    -*) OWN_ARGS+=("$1") && shift ;;
+    *)
+      if [ -d "$1" ] && __is_an_option "$1"; then
+        OWN_ARGS+=("$1") && shift
+        continue
+      fi
+      case "$1" in
+      up | down)
+        OWN_ARGS+=("$1") && shift
+        while [ $# -gt 0 ]; do
+          case "$1" in
+          -t | --timeout | --rmi | --scale | --wait-timeout | --exit-code-from | --pull | --attach | --no-attach)
+            printf_yellow "Ignoring unsupported option: $1 $2" >&2
+            [ $# -gt 1 ] && shift
+            ;;
+          -d | -v | --volumes | --build | --wait)
+            printf_yellow "Ignoring unsupported option: $1" >&2
+            ;;
+          *) OWN_ARGS+=("$1") ;;
+          esac
+          shift
+        done
+        ;;
+      install | remove | init | env | get | generate | backup | cat | new | nginx | edit | show) OWN_ARGS+=("$@") ;;
+      *) OWN_ARGS+=("$1") && shift && PASS_ARGS=("$@") ;;
+      esac
+      return 0
+      ;;
+    esac
+  done
 }
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 # Resolve the compose project base directory, falling back to a user-local
@@ -1401,7 +1495,7 @@ APP_USER_PASS="${APP_USER_PASS:-$(__random_pass "pass" "16")}"
 APP_ADMIN_USER="${APP_ADMIN_USER:-admin_${USER}}"
 APP_ADMIN_PASS="${APP_ADMIN_PASS:-$(__random_pass "pass" "24")}"
 APP_JWT_TOKEN="${APP_JWT_TOKEN:-$(__random_pass "token" "32")}"
-APP_BASE64_TOKEN="${APP_JWT_TOKEN:-$(__random_pass "base64" "32")}"
+APP_BASE64_TOKEN="${APP_BASE64_TOKEN:-$(__random_pass "base64" "32")}"
 APP_TEMP_PASS="${APP_TEMP_PASS:-$(__random_pass "pass" "32")}"
 APP_API_TOKEN="${APP_API_TOKEN:-$(__random_pass "pass" "64")}"
 APP_SECRET_KEY="${APP_SECRET_KEY:-$(__random_pass "16")}"
@@ -1487,7 +1581,7 @@ __migrate_user_compose() {
     return 1
   fi
   $SUDO mkdir -p -- "$new_dir"
-  if ! $SUDO rsync -a --delete -- "$old_dir/" "$new_dir/"; then
+  if ! $SUDO rsync -a -- "$old_dir/" "$new_dir/"; then
     printf_red "Migration failed: rsync error for $old_dir -> $new_dir"
     return 1
   fi
@@ -1551,7 +1645,7 @@ SHORTOPTS+=""
 GET_OPTIONS_NO="no-env"
 GET_OPTIONS_YES="yes-*"
 LONGOPTS="completions:,config,reset-config,debug,dir:,help,options,no-color,version,silent,force,migrate"
-LONGOPTS+=",project:,name:,env,prod,devel"
+LONGOPTS+=",project:,name:,env,prod,devel,no-env"
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 ARRAY="install,remove,up,down,restart,ps,logs,network,cat,init,new,edit,show,get,env"
 ARRAY+=",password,nginx,repo,backup,generate"
@@ -1572,7 +1666,8 @@ case ",$LONGOPTS," in
   *,raw,* ) ;;
   *) LONGOPTS+=",raw" ;;
 esac
-setopts=$(getopt -o "$SHORTOPTS" --long "$LONGOPTS" -n "$APPNAME" -- "$@" 2>/dev/null)
+__split_passthrough "$@"
+setopts=$(getopt -o "$SHORTOPTS" --long "$LONGOPTS" -n "$APPNAME" -- "${OWN_ARGS[@]}" 2>/dev/null)
 eval set -- "${setopts[@]}" 2>/dev/null
 while :; do
   case "$1" in
@@ -1714,6 +1809,7 @@ while :; do
     ;;
   esac
 done
+set -- "$@" "${PASS_ARGS[@]}"
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 # Get directory from args
 # set -- "$@"
@@ -1759,7 +1855,7 @@ export CURRENT_IP_4 CURRENT_IP_6
 export COMPOSE_ENV_FILES="${COMPOSE_ENV_FILES:-$COMPOSEMGR_CONFIG_DIR/compose.env}"
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 # Execute functions
-[ "$CWD_IS_SET" = "true" ] && __cd "$COMPOSEMGR_CWD"
+[ -d "$COMPOSEMGR_CWD" ] && __cd "$COMPOSEMGR_CWD"
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 # Execute commands
 __update_env_file >/dev/null
@@ -1785,7 +1881,11 @@ get)
   ;;
 generate)
   shift 1
-  __gen_docker_compose_yaml "$@"
+  if [ -n "$1" ]; then
+    mkdir -p "$1" || printf_exit "Can not create $1"
+    __select_project "$1"
+  fi
+  __gen_docker_compose_yaml
   exit $?
   ;;
 backup)
@@ -1805,41 +1905,60 @@ install)
   ;;
 remove)
   shift 1
-  __remove_files "${1:-$COMPOSEMGR_CWD}"
+  __select_project "$1"
+  __remove_files "$COMPOSEMGR_CWD"
   COMPOSEMGR_EXIT_STATUS=$?
   ;;
 up)
   shift 1
-  __compose_up "${1:-$COMPOSEMGR_CWD}"
+  __select_project "$1"
+  __compose_up "$COMPOSEMGR_CWD"
   COMPOSEMGR_EXIT_STATUS=$?
   ;;
 down)
   shift 1
-  __compose_down "${1:-$COMPOSEMGR_CWD}"
+  __select_project "$1"
+  __compose_down "$COMPOSEMGR_CWD"
   COMPOSEMGR_EXIT_STATUS=$?
   ;;
 logs)
   shift 1
-  __compose_logs "$1"
+  __compose_logs "$@"
+  COMPOSEMGR_EXIT_STATUS=$?
   ;;
 ps)
   shift 1
   is_running="$(__docker_compose_cmd ps -q)"
-  [ -n "$is_running" ] && __docker_compose_cmd ps -a || printf_yellow "No containers are running for this stack"
+  if [ $# -gt 0 ]; then
+    __docker_compose_cmd ps "$@"
+    COMPOSEMGR_EXIT_STATUS=$?
+  elif [ -n "$is_running" ]; then
+    __docker_compose_cmd ps -a
+    COMPOSEMGR_EXIT_STATUS=$?
+  else
+    printf_yellow "No containers are running for this stack"
+  fi
   ;;
 network)
   shift 1
   docker network "${@:-ls}"
+  COMPOSEMGR_EXIT_STATUS=$?
   ;;
 cat)
   shift 1
   for yaml in "$COMPOSEMGR_CWD"/*.yaml "$COMPOSEMGR_CWD"/*.yml; do
-    cat "$yaml"
+    [ -f "$yaml" ] && cat "$yaml"
   done
   ;;
 new)
   shift 1
-  __new_project "$@"
+  if [ -n "$1" ]; then
+    new_dir="$1"
+    [[ "$new_dir" == */* || "$new_dir" == . || "$new_dir" == .. ]] || new_dir="$COMPOSEMGR_DEFAULT_PROJECT_DIR/$new_dir"
+    mkdir -p "$new_dir" || printf_exit "Can not create $new_dir"
+    __select_project "$new_dir"
+  fi
+  __new_project
   exit $?
   ;;
 nginx)
@@ -1891,7 +2010,12 @@ repo)
   ;;
 show)
   shift 1
-  if __get_docker_compose "$1"; then
+  if [ -f "$1" ]; then
+    cat "$1"
+    exit $?
+  fi
+  __select_project "$1"
+  if __get_docker_compose "$COMPOSEMGR_CWD"; then
     printf_yellow "Contents of $COMPOSEMGR_DOCKER_COMPOSE_FILE_NAME"
     cat "$COMPOSEMGR_DOCKER_COMPOSE_FILE_NAME"
     exit $?
@@ -1900,7 +2024,8 @@ show)
   fi
   ;;
 *)
-  __docker_compose_cmd "${@:-ps -a}"
+  [ $# -gt 0 ] || set -- ps -a
+  __docker_compose_cmd "$@"
   COMPOSEMGR_EXIT_STATUS=$?
   ;;
 esac

@@ -558,10 +558,14 @@ __run_start_script() {
       # W14: invalidate cached START_SCRIPT if key variables changed
       local _script_hash_src="$cmd $args $SERVICE_USER $RESET_ENV $su_exec ${ENTRYPOINT_STREAM_LOGS:-no}"
       # stderr goes to the container; in errors mode it is also kept in the service log
-      local _err_redirect='2>>"/dev/stderr"'
+      local _err_redirect='2>>"/dev/stderr"' _err_setup=""
       if [ "$ENTRYPOINT_STREAM_LOGS" = "errors" ] && [ -w "/proc/1/fd/2" ]; then
-        _err_redirect='2> >(exec tee -a "$LOG_DIR/$SERVICE_NAME.log" >>/proc/1/fd/2)'
+        # the pipe is opened first so non-root services can be allowed to reopen it
+        _err_setup='exec 3> >(exec tee -a "$LOG_DIR/$SERVICE_NAME.log" >>/proc/1/fd/2); chmod -f 666 /proc/self/fd/3 || true'
+        _err_redirect='2>&3 3>&-'
       fi
+      # services running as another user must be able to reopen /dev/stdout, which is this log
+      local _log_setup='touch "$LOG_DIR/$SERVICE_NAME.log" && chmod -f 666 "$LOG_DIR/$SERVICE_NAME.log" || true'
       local _script_hash
       _script_hash=$(md5sum <<<"$_script_hash_src" 2>/dev/null | cut -c1-8 || true)
       if [ -f "${START_SCRIPT}.hash" ] && [ -f "$START_SCRIPT" ]; then
@@ -595,6 +599,7 @@ __run_start_script() {
             printf 'SERVICE_NAME=%q\n' "$SERVICE_NAME"
             printf 'SERVICE_PID_FILE=%q\n' "$SERVICE_PID_FILE"
             printf 'LOG_DIR=%q\n' "$LOG_DIR"
+            printf '%s\n' "$_log_setup" "$_err_setup"
             printf '%s env -i HOME=%s LC_CTYPE=%s PATH=%s HOSTNAME=%s USER=%s %s %s %s %s >>"$LOG_DIR/$SERVICE_NAME.log" &\n' \
               "$_q_su" "$_q_home" "$_q_lc" "$_q_path" "$_q_sysname" "$_q_svcuser" "$_q_extra" "$_q_cmd" "$_q_args" "$_err_redirect"
             printf 'execPid=$!\n'
@@ -628,6 +633,7 @@ __run_start_script() {
             printf 'SERVICE_NAME=%q\n' "$SERVICE_NAME"
             printf 'SERVICE_PID_FILE=%q\n' "$SERVICE_PID_FILE"
             printf 'LOG_DIR=%q\n' "$LOG_DIR"
+            printf '%s\n' "$_log_setup" "$_err_setup"
             printf '%s %s %s %s >>"$LOG_DIR/$SERVICE_NAME.log" &\n' \
               "$_q_su" "$_q_cmd" "$_q_args" "$_err_redirect"
             printf 'execPid=$!\n'

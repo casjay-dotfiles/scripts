@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # shellcheck shell=bash
 # - - - - - - - - - - - - - - - - - - - - - - - - -
-##@Version           :  202612240841-git
+##@Version           :  202612240908-git
 # @@Author           :  Jason Hempstead
 # @@Contact          :  jason@casjaysdev.pro
 # @@License          :  WTFPL
@@ -21,7 +21,7 @@
 # shellcheck disable=SC1003,SC2016,SC2031,SC2120,SC2155,SC2199,SC2317,SC2329,SC2063
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 APPNAME="${0##*/}"
-VERSION="202612240841-git"
+VERSION="202612240908-git"
 USER="${SUDO_USER:-$USER}"
 RUN_USER="${RUN_USER:-$USER}"
 USER_HOME="${USER_HOME:-$HOME}"
@@ -412,11 +412,11 @@ __help() {
   __printf_rule
   __printf_line "init                                   - Initialize configuration"
   __printf_line "install [project|git-url|compose-url]  - Install docker-compose project (name, repo URL, or direct compose file URL)"
-  __printf_line "remove [project]                       - Remove docker-compose project (asks first, see --force)"
-  __printf_line "up [project] [compose args]            - Start containers (project name first)"
-  __printf_line "down [project] [compose args]          - Stop containers (project name first)"
-  __printf_line "ps [args]                              - List running containers"
-  __printf_line "logs [args]                            - Display container logs"
+  __printf_line "remove [project]                       - Remove docker-compose project"
+  __printf_line "up [project]                           - Start containers"
+  __printf_line "down [project]                         - Stop containers"
+  __printf_line "ps                                     - List running containers"
+  __printf_line "logs                                   - Display container logs"
   __printf_line "restart                                - Restart containers"
   __printf_line "new [project]                          - Create new docker-compose project"
   __printf_line "edit [file]                            - Edit compose file"
@@ -446,7 +446,7 @@ __help() {
   __printf_line "--prod                                 - Use production run level"
   __printf_line "--devel                                - Use development run level"
   __printf_line "--silent                               - Suppress output"
-  __printf_line "--force                                - Force operations, remove without asking"
+  __printf_line "--force                                - Force operations"
   __printf_line "--migrate                              - Migrate /var/lib/srv/<user>/composemgr to the new base dir"
   __printf_line "--no-env                               - Disable environment loading"
   __printf_rule
@@ -648,6 +648,15 @@ __resolve_install_source() {
 }
 __get_image_name() { grep -sR 'image: ' "$COMPOSEMGR_CWD" | sed "s|.*image: ||g;s|\"||g;s|'||g;s|:.*||g"; }
 __private_key() { openssl ecparam --name secp256k1 --genkey --noout --outform DER | tail --bytes=+8 | head --bytes=32 | xxd -p -c 32; }
+__get_project_dir() {
+  grep -R -- '-.*/' "$COMPOSEMGR_DOCKER_COMPOSE_FILE_NAME" | sed "s|.*- ||g;s|'||g;s|\"||g;s|:.*||g" | grep -v -- '=' | grep -- "^/srv/$USER/[^/]"
+}
+# expand variables in a volume path, refusing anything that could run a command
+__expand_path() {
+  local path=""
+  [[ "$1" == *'$('* || "$1" == *'`'* || "$1" == *'"'* || "$1" == *'\'* ]] && return 1
+  eval "path=\"$1\"" 2>/dev/null && printf '%s\n' "$path"
+}
 __generate_password() { head -n128 '/dev/urandom' | tr -dc "${2:-_abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789}" | tr -d '[:space:]\042\047\134' | fold -w "${1:-32}" 2>/dev/null | head -n 1; }
 __generate_hash_pass() { head -n128 /dev/urandom | tr -dc ${2:-_abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789} | head -c "${1:-32}" | openssl passwd -1 -salt $(openssl rand -base64 6) --stdin; }
 # - - - - - - - - - - - - - - - - - - - - - - - - -
@@ -1208,9 +1217,7 @@ __compose_up() {
       printf_red "Failed to create one or more networks from COMPOSEMGR_NETWORKS" >&2
       return 1
     fi
-    local up_options=(-d --remove-orphans)
-    [[ " ${COMPOSE_EXTRA[*]} " == *" --no-recreate "* ]] || up_options+=(--force-recreate)
-    __docker_compose_cmd up "${up_options[@]}" "${COMPOSE_EXTRA[@]}"
+    __docker_compose_cmd up -d --remove-orphans --force-recreate
     exitCode=$?
   else
     printf_red "Can not file a valid compose file in $COMPOSEMGR_CWD" >&2
@@ -1220,8 +1227,9 @@ __compose_up() {
 }
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 __remove_files() {
-  local retVal=0 dir="" name="" pname="" resolved="" source="" rel="" answer=""
-  local owned=() shared=()
+  local retVal=0
+  local exitCode=0
+  local dir="" file=""
   case "$COMPOSEMGR_CWD" in
   "" | / | "$(realpath "$HOME")" | "$(realpath "/srv/$USER")" | "$(realpath "$COMPOSEMGR_DEFAULT_PROJECT_DIR")")
     printf_red "Refusing to remove $COMPOSEMGR_CWD" >&2
@@ -1229,54 +1237,23 @@ __remove_files() {
     ;;
   esac
   __get_docker_compose "$COMPOSEMGR_CWD" || return 1
-  if ! __is_docker_compose; then
-    printf_red "Can not find a valid compose file in $COMPOSEMGR_CWD" >&2
-    return 1
-  fi
-  pname="$(__project_name "$1")"
-  name="${COMPOSEMGR_CWD##*/}"
-  # docker compose resolves variables and relative paths, nothing is evaluated here
-  if resolved="$(__docker_compose_cmd config 2>/dev/null)"; then
-    while IFS= read -r source; do
-      source="${source#[\"\']}"
-      source="${source%[\"\']}"
-      source="${source%/}"
-      [[ "$source" == "/srv/$USER/"* && "$source/" != *"/../"* && "$source/" != "$COMPOSEMGR_CWD/"* ]] || continue
-      rel="${source#/srv/$USER/}"
-      if [[ "/$rel/" == *"/$name/"* && "$rel" != @(docker|databases|compose) ]]; then
-        owned+=("$source")
-      else
-        shared+=("$source")
-      fi
-    done < <(sed -n 's/^[[:space:]]*source:[[:space:]]*//p' <<<"$resolved" | sort -u)
+  local pname="$(__project_name "$1")"
+  local directories="$(__get_project_dir | while IFS= read -r dir; do __expand_path "$dir"; done | grep -- "^/srv/$USER/[^/]" | grep -vx -- "/srv/$USER/docker/*")"
+  local files="$(ls -A "$COMPOSEMGR_CWD" | grep -Ev -- "$COMPOSEMGR_DOCKER_COMPOSE_FILE_NAME|$COMPOSEMGR_DEFAULT_ENV_FILE$|app.env$")"
+  if __compose_down "$1"; then
+    printf_blue "Removing the directories for $pname"
+    docker image prune -f >/dev/null 2>&1
+    exitCode=$?
+    while IFS= read -r dir; do
+      [ -n "$dir" ] && [ -e "$dir" ] && { __rmf "$dir" || retVal=$((retVal + 1)); }
+    done <<<"$directories"
+    if [ -n "$files" ]; then for file in $files; do [ -e "$COMPOSEMGR_CWD/$file" ] && { __rmf "$COMPOSEMGR_CWD/$file" || retVal=$((retVal + 1)); }; done; fi
+    if [ -d "$COMPOSEMGR_CWD" ]; then __rmf "$COMPOSEMGR_CWD" || retVal=$((retVal + 1)); fi
   else
-    printf_yellow "Could not resolve the volumes, only $COMPOSEMGR_CWD will be removed" >&2
+    retVal=1
   fi
-  printf_yellow "The following will be deleted:"
-  printf '  %s\n' "$COMPOSEMGR_CWD" "${owned[@]}"
-  if [ ${#shared[@]} -gt 0 ]; then
-    printf_cyan "Kept, not named after $name:"
-    printf '  %s\n' "${shared[@]}"
-  fi
-  if [ "$COMPOSEMGR_FORCE" != "yes" ]; then
-    if [ ! -t 0 ]; then
-      printf_red "Confirmation required: use --force to remove without a terminal" >&2
-      return 1
-    fi
-    read -r -p "Remove $pname? [y/N] " answer
-    if [[ "$answer" != [Yy] && "$answer" != [Yy][Ee][Ss] ]]; then
-      printf_yellow "Nothing was removed"
-      return 1
-    fi
-  fi
-  __compose_down "$1" || return 1
-  printf_blue "Removing the directories for $pname"
-  docker image prune -f >/dev/null 2>&1 || retVal=1
-  for dir in "${owned[@]}" "$COMPOSEMGR_CWD"; do
-    [ -e "$dir" ] || continue
-    __rmf "${dir:?}" || retVal=$((retVal + 1))
-  done
-  return $retVal
+  exitCode=$((exitCode + retVal))
+  return $exitCode
 }
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 __compose_down() {
@@ -1284,7 +1261,7 @@ __compose_down() {
   local pname="$(__project_name "$1")"
   if __is_docker_compose; then
     printf_cyan "Running docker compose down for $pname"
-    __docker_compose_cmd down --remove-orphans "${COMPOSE_EXTRA[@]}"
+    __docker_compose_cmd down --remove-orphans
     exitCode=$?
   else
     printf_red "Can not file a valid compose file in $COMPOSEMGR_CWD" >&2
@@ -1296,7 +1273,7 @@ __compose_down() {
 __compose_logs() {
   local exitCode=0
   if __is_docker_compose; then
-    __docker_compose_cmd logs -f "$@"
+    __docker_compose_cmd logs -f
     exitCode=$?
   else
     printf_red "Can not find a valid compose file in $COMPOSEMGR_CWD" >&2
@@ -1465,9 +1442,9 @@ __select_project() {
 }
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 # arguments after a docker compose command are not ours to parse
-OWN_ARGS=() PASS_ARGS=() COMPOSE_EXTRA=()
+OWN_ARGS=() PASS_ARGS=()
 __split_passthrough() {
-  OWN_ARGS=() PASS_ARGS=() COMPOSE_EXTRA=()
+  OWN_ARGS=() PASS_ARGS=()
   while [ $# -gt 0 ]; do
     case "$1" in
     --dir | --project | --name | --color | --completions)
@@ -1485,38 +1462,53 @@ __split_passthrough() {
       case "$1" in
       up | down)
         OWN_ARGS+=("$1") && shift
-        local project=""
+        local ignored="no"
         while [ $# -gt 0 ]; do
           case "$1" in
-          --dir | --project | --name | --color)
+          --dir | --project | --name | --color | --completions)
             OWN_ARGS+=("$1")
             [ $# -gt 1 ] && OWN_ARGS+=("$2") && shift
             ;;
-          --dir=* | --project=* | --name=* | --color=* | --yes-*) OWN_ARGS+=("$1") ;;
+          --dir=* | --project=* | --name=* | --color=* | --completions=* | --yes-*) OWN_ARGS+=("$1") ;;
           --no-color | --raw | --debug | --prod | --devel | --silent | --force | --no-env) OWN_ARGS+=("$1") ;;
           --help | --version | --options | --env | --config | --reset-config | --migrate) OWN_ARGS+=("$1") ;;
-          # containers are always started detached
           -d | --detach) ;;
-          -t | --timeout | --rmi | --scale | --wait-timeout | --exit-code-from | --pull | --attach | --no-attach)
-            COMPOSE_EXTRA+=("$1")
-            [ $# -gt 1 ] && COMPOSE_EXTRA+=("$2") && shift
-            ;;
-          -*) COMPOSE_EXTRA+=("$1") ;;
+          -*) ignored="yes" ;;
           *)
-            # only a word ahead of every compose argument names a project; later words are
-            # services, so a service name can never switch projects for flags such as -v
-            if [ -z "$project" ] && [ ${#COMPOSE_EXTRA[@]} -eq 0 ]; then
-              project="$1" && OWN_ARGS+=("$1")
-            else
-              COMPOSE_EXTRA+=("$1")
+            if [ "$ignored" = "no" ]; then
+              OWN_ARGS+=("$1")
+            elif [ -d "$1" ] || [ -d "$COMPOSEMGR_DEFAULT_PROJECT_DIR/$1" ]; then
+              # it could be a service or a project, so do not guess
+              printf_exit "Put the project name before any flags: $1"
             fi
             ;;
           esac
           shift
         done
         ;;
-      install | remove | init | env | get | generate | backup | cat | new | nginx | edit | show) OWN_ARGS+=("$@") ;;
-      *) OWN_ARGS+=("$1") && shift && PASS_ARGS=("$@") ;;
+      install | remove | logs | ps | init | env | get | generate | backup | cat | new | nginx | edit | show) OWN_ARGS+=("$@") ;;
+      *)
+        local command="$1" own_done="no"
+        OWN_ARGS+=("$1") && shift
+        while [ $# -gt 0 ]; do
+          case "$own_done:$1" in
+          no:--) own_done="yes" ;;
+          no:--dir | no:--project | no:--name | no:--color)
+            OWN_ARGS+=("$1")
+            [ $# -gt 1 ] && OWN_ARGS+=("$2") && shift
+            ;;
+          no:--dir=* | no:--project=* | no:--name=* | no:--color=* | no:--yes-*) OWN_ARGS+=("$1") ;;
+          no:--no-color | no:--raw | no:--debug | no:--prod | no:--devel | no:--silent | no:--force | no:--no-env) OWN_ARGS+=("$1") ;;
+          no:--help | no:--version | no:--options) OWN_ARGS+=("$1") ;;
+          *)
+            PASS_ARGS+=("$1")
+            # everything after the service name of exec and run belongs to the container
+            [[ "$command" == @(exec|run) && "$1" != -* ]] && own_done="yes"
+            ;;
+          esac
+          shift
+        done
+        ;;
       esac
       return 0
       ;;
@@ -1589,8 +1581,6 @@ COMPOSEMGR_DEFAULT_RUN_LEVEL="${COMPOSEMGR_DEFAULT_RUN_LEVEL:-devel}"
 COMPOSEMGR_DEFAULT_ENV_FILE="${COMPOSEMGR_DEFAULT_ENV_FILE:-default.env}"
 COMPOSEMGR_ENV_ENABLED="${COMPOSEMGR_ENV_ENABLED:-yes}"
 COMPOSEMGR_NETWORKS="${COMPOSEMGR_NETWORKS:-}"
-# set only by --force
-COMPOSEMGR_FORCE="no"
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 TZ="${TZ:-America/New_York}"
 BASE_DOMAIN_NAME="${BASE_DOMAIN_NAME:-$(hostname -d 2>/dev/null | grep '\.' | grep '^' || echo "$BASE_HOST_NAME")}"
@@ -1884,7 +1874,6 @@ while :; do
   --force)
     shift 1
     export FORCE_INSTALL="true"
-    COMPOSEMGR_FORCE="yes"
     ;;
   --migrate)
     shift 1
@@ -2049,16 +2038,13 @@ down)
   ;;
 logs)
   shift 1
-  __compose_logs "$@"
+  __compose_logs
   COMPOSEMGR_EXIT_STATUS=$?
   ;;
 ps)
   shift 1
   is_running="$(__docker_compose_cmd ps -q)"
-  if [ $# -gt 0 ]; then
-    __docker_compose_cmd ps "$@"
-    COMPOSEMGR_EXIT_STATUS=$?
-  elif [ -n "$is_running" ]; then
+  if [ -n "$is_running" ]; then
     __docker_compose_cmd ps -a
     COMPOSEMGR_EXIT_STATUS=$?
   else

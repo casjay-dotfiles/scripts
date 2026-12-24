@@ -7,6 +7,3 @@
 - bin/setupmgr: replace `echo | cut` in GPU and desktop detection with parameter expansion
 - bin/setupmgr: fix lines over 180 characters and needlessly split statements (script-lint findings)
 - templates/scripts/functions/docker-entrypoint: pre-existing script-lint findings (missing `local`, `su_cmd` naming, `grep -Eq` without `--`, `return 10` exit code, one long line, needless line splits)
-- bin/composemgr: `__update_env_file` rewrites `default.env` on every `up`, dropping user-added variables and mangling values containing quotes or `$`
-- bin/composemgr: `up` and `down` ignore extra compose flags (`down -v`, `up --build`); decide which to forward
-- bin/composemgr: `remove` has no confirmation and deletes every `/srv/$USER` bind-mount path named in the compose file, including shared ones; paths containing variables are skipped without a warning

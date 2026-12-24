@@ -67,6 +67,13 @@ else
   echo "Can not load functions from /usr/local/etc/docker/functions/entrypoint.sh" >&2
   exit 1
 fi
+# repo owned function files: defaults and an optional __entrypoint_local hook
+for set_local in "/usr/local/etc/docker/functions"/*.sh; do
+  if [ -f "$set_local" ] && [ "${set_local##*/}" != "entrypoint.sh" ]; then
+    . "$set_local"
+  fi
+done
+unset set_local
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 case "$1" in
 # Help message
@@ -499,6 +506,11 @@ if [ "$2" = "init" ]; then
   CONTAINER_INIT="yes"
 fi
 # - - - - - - - - - - - - - - - - - - - - - - - - -
+# the repo hook runs once, before any service starts
+if { [ $# -eq 0 ] || [ "$1 $2" = "start all" ]; } && [ ! -f "/run/.start_init_scripts.pid" ] && declare -F __entrypoint_local >/dev/null; then
+  __entrypoint_local || exit "$?"
+fi
+# - - - - - - - - - - - - - - - - - - - - - - - - -
 # Start all services if no pidfile and not skipping
 # Start all services only when no command was given at all — an explicit
 # command (exec, shell, tail, or an arbitrary program) must reach the case
@@ -508,7 +520,8 @@ if [ -z "$1" ]; then
   if [ "$SKIP_SERVICE_START" = "no" ]; then
     [ "$1" = "start" ] && shift 1
     [ "$1" = "all" ] && shift 1
-    rm -Rf "/run"/*/*pid 2>/dev/null || true
+    # a running supervisor still needs the pid files
+    __pid_file_alive /run/.supervisor.pid || rm -Rf "/run"/*/*pid 2>/dev/null || true
     echo "$$" >"$ENTRYPOINT_PID_FILE"
     __start_init_scripts "/usr/local/etc/docker/init.d"
     CONTAINER_INIT="${CONTAINER_INIT:-no}"

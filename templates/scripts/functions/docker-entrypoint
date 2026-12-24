@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # shellcheck shell=bash
 # - - - - - - - - - - - - - - - - - - - - - - - - -
-##@Version           :  202612241110-git
+##@Version           :  202612241322-git
 # @@Author           :  Jason Hempstead
 # @@Contact          :  git-admin@casjaysdev.pro
 # @@License          :  LICENSE.md
@@ -21,7 +21,7 @@
 # shellcheck disable=SC1001,SC1003,SC2001,SC2003,SC2016,SC2031,SC2090,SC2115,SC2120,SC2155,SC2199,SC2229,SC2317,SC2329
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 # script variables
-VERSION="202612241110-git"
+VERSION="202612241322-git"
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 # setup debugging - https://www.gnu.org/software/bash/manual/html_node/The-Set-Builtin.html
 if [ -f "/config/.debug" ] && [ -z "$DEBUGGER_OPTIONS" ]; then
@@ -223,6 +223,10 @@ __no_exit() {
   local failure_count=0
   local stream_logs="${ENTRYPOINT_STREAM_LOGS:-no}"
 
+  # the supervisor runs inside the entrypoint shell, so it is matched by start time
+  if __pid_file_alive /run/.supervisor.pid; then
+    return 0
+  fi
   # only return early if the recorded PID is a running monitor; PIDs repeat
   # after a docker restart, so a leftover pid file can name this very process
   # or an unrelated one, and being alive proves nothing.
@@ -233,6 +237,10 @@ __no_exit() {
       return 0
     fi
     rm -f /run/.no_exit.pid 2>/dev/null || true
+  fi
+
+  if [ "${ENTRYPOINT_STOP_SERVICES:-no}" = "yes" ] || [ "${ENTRYPOINT_EXIT_ON_SERVICE_EXIT:-no}" = "yes" ]; then
+    __supervise_services
   fi
 
   # the list is passed as data so nothing in it is ever parsed as code
@@ -1071,6 +1079,86 @@ __exec_command() {
   exec "$@"
 }
 # - - - - - - - - - - - - - - - - - - - - - - - - -
+# signal every started service and wait for it to finish
+__stop_services() {
+  local file="" pid="" sig="" alive="" ticks=0 limit=$((${ENTRYPOINT_STOP_TIMEOUT:-8} * 5))
+  for file in /run/init.d/*.pid; do
+    [ -f "$file" ] || continue
+    pid="$(<"$file")"
+    sig="TERM"
+    [ -f "${file%.pid}.stopsignal" ] && sig="$(<"${file%.pid}.stopsignal")"
+    kill -s "$sig" "$pid" 2>/dev/null || true
+  done
+  while [ "$ticks" -lt "$limit" ]; do
+    alive=""
+    for file in /run/init.d/*.pid; do
+      [ -f "$file" ] || continue
+      pid="$(<"$file")"
+      kill -0 "$pid" 2>/dev/null || continue
+      alive="yes"
+      # a service that ignored its own signal, such as one still initializing, gets TERM
+      [ "$ticks" -eq 15 ] && kill -s TERM "$pid" 2>/dev/null || true
+    done
+    [ -n "$alive" ] || break
+    sleep 0.2
+    ticks=$((ticks + 1))
+  done
+  # let the log pipes deliver the shutdown messages
+  sleep 1
+  return 0
+}
+# - - - - - - - - - - - - - - - - - - - - - - - - -
+# watch the started services when stopping or exiting has to follow them
+__supervise_services() {
+  local marker="" base="" pid="" service="" failed="" failures=0 next_check=0
+  trap 'echo "Container shutdown requested"; __stop_services; exit 0' TERM INT RTMIN+3
+  echo "$$" >"/run/.no_exit.pid"
+  echo "$$" >"/run/.supervisor.pid"
+  if [ "${ENTRYPOINT_STREAM_LOGS:-no}" = "yes" ]; then
+    local log_files=()
+    shopt -s nullglob
+    log_files=(/data/logs/*/*.log)
+    shopt -u nullglob
+    [ ${#log_files[@]} -gt 0 ] && tail -n 50 -F "${log_files[@]}" &
+  fi
+  while true; do
+    if [ "${ENTRYPOINT_EXIT_ON_SERVICE_EXIT:-no}" = "yes" ]; then
+      for marker in /run/init.d/*.service; do
+        [ -f "$marker" ] || continue
+        base="${marker%.service}"
+        pid=""
+        [ -f "$base.pid" ] && pid="$(<"$base.pid")"
+        if [ -z "$pid" ] || ! kill -0 "$pid" 2>/dev/null; then
+          echo "ERROR: Service $(<"$marker") exited, stopping the container" >&2
+          __stop_services
+          exit 1
+        fi
+      done
+    fi
+    if [ "$SECONDS" -ge "$next_check" ]; then
+      next_check=$((SECONDS + ${SERVICE_MONITOR_INTERVAL:-60}))
+      failed="" failures=0
+      for service in ${SERVICES_LIST//,/ }; do
+        if [ "$service" != "tini" ] && ! pgrep -x "$service" >/dev/null 2>&1; then
+          echo "WARNING: Service $service is not running" >&2
+          failed="$failed $service"
+          failures=$((failures + 1))
+        fi
+      done
+      if [ -n "$failed" ]; then
+        if [ "$failures" -ge "${SERVICE_FAILURE_THRESHOLD:-3}" ]; then
+          echo "ERROR: Too many service failures ($failures), exiting container" >&2
+          __stop_services
+          exit 1
+        fi
+        echo "WARNING: Failed services:$failed" >&2
+      fi
+    fi
+    sleep 2 &
+    wait $! || true
+  done
+}
+# - - - - - - - - - - - - - - - - - - - - - - - - -
 # Setup the server init scripts
 __start_init_scripts() {
   local init="" name="" service="" name_variant="" file_pid=""
@@ -1098,10 +1186,12 @@ __start_init_scripts() {
   # Clean stale PID files from previous runs
   if [ ! -f "/run/.start_init_scripts.pid" ]; then
     [ "$DEBUGGER" = "on" ] && echo "Cleaning stale PID files from previous container run"
-    rm -f /run/*.pid /run/init.d/*.pid 2>/dev/null || true
+    rm -f /run/*.pid /run/init.d/*.pid /run/init.d/*.service /run/init.d/*.stopsignal 2>/dev/null || true
   fi
 
   touch "$pidFile"
+  # a stop request during startup must reach the services already running
+  [ "${ENTRYPOINT_STOP_SERVICES:-no}" = "yes" ] && trap '__stop_services; exit 0' TERM INT RTMIN+3
 
   if [ "$init_count" -eq 0 ] || [ ! -d "$init_dir" ]; then
     mkdir -p "/data/logs/init"
@@ -1201,6 +1291,7 @@ __start_init_scripts() {
         echo "⚠️ Warning: $critical_failures critical service(s) reported failures" >&2
         if [ "$exit_on_failure" = "true" ] && [ $critical_failures -ge 2 ]; then
           echo "❌ Exiting due to multiple critical service failures (threshold: 2)" >&2
+          [ "${ENTRYPOINT_STOP_SERVICES:-no}" = "yes" ] && __stop_services
           return 1
         else
           echo "ℹ️ Continuing with $critical_failures failure(s) - container may still be functional"
@@ -1213,6 +1304,10 @@ __start_init_scripts() {
   fi
 
   printf '%s started on %(%a %b %e %H:%M:%S %Z %Y)T\n' "$SERVICE_NAME" -1 >"/data/logs/start.log"
+  # a failed start ends the container, so stop the services that did come up
+  if [ "$retstatus" -ne 0 ] && [ "${ENTRYPOINT_STOP_SERVICES:-no}" = "yes" ]; then
+    __stop_services
+  fi
   return $retstatus
 }
 # - - - - - - - - - - - - - - - - - - - - - - - - -

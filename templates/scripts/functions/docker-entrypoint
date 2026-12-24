@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # shellcheck shell=bash
 # - - - - - - - - - - - - - - - - - - - - - - - - -
-##@Version           :  202612241048-git
+##@Version           :  202612241110-git
 # @@Author           :  Jason Hempstead
 # @@Contact          :  git-admin@casjaysdev.pro
 # @@License          :  LICENSE.md
@@ -21,7 +21,7 @@
 # shellcheck disable=SC1001,SC1003,SC2001,SC2003,SC2016,SC2031,SC2090,SC2115,SC2120,SC2155,SC2199,SC2229,SC2317,SC2329
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 # script variables
-VERSION="202612241048-git"
+VERSION="202612241110-git"
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 # setup debugging - https://www.gnu.org/software/bash/manual/html_node/The-Set-Builtin.html
 if [ -f "/config/.debug" ] && [ -z "$DEBUGGER_OPTIONS" ]; then
@@ -52,14 +52,15 @@ __log_error() {
 }
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 __printf_space() {
-  local pad=$(printf '%0.1s' " "{1..60})
+  local pad=""
+  printf -v pad '%0.1s' " "{1..60}
   local padlength=$1
   local string1="$2"
   local string2="$3"
   local message
-  message+="$(printf '%s' "$string1") "
-  message+="$(printf '%*.*s' 0 $((padlength - ${#string1} - ${#string2})) "$pad") "
-  message+="$(printf '%s\n' "$string2") "
+  local fill=""
+  printf -v fill '%*.*s' 0 $((padlength - ${#string1} - ${#string2})) "$pad"
+  message+="$string1 $fill $string2 "
   printf '%s\n' "$message"
 }
 # - - - - - - - - - - - - - - - - - - - - - - - - -
@@ -146,13 +147,18 @@ __find_and_remove() {
   find "${2:-/etc}" -iname "$1" -exec rm -Rfv {} \; 2>/dev/null || true
 }
 # - - - - - - - - - - - - - - - - - - - - - - - - -
+# is the named service up; arguments that merely mention it do not count
 __pgrep() {
-  local srvc="$1" count=3
+  local srvc="${1%% *}" count=3 pattern=""
+  srvc="${srvc##*/}"
   [ -z "$srvc" ] && return 10
+  # the name, its daemon spellings and versioned binaries such as php-fpm83
+  pattern="@($srvc|${srvc}d|${srvc}-server|${srvc}-daemon|$srvc+([0-9.]))"
   while [ $count -ge 0 ]; do
-    pgrep -x "$srvc" &>/dev/null && return 0
-    pgrep -f "$srvc" &>/dev/null && return 0
-    ps -eo comm 2>/dev/null | grep -qxF -- "$srvc" && return 0
+    __proc_match "$pattern" && return 0
+    # a service whose binary is named differently is known by the PID it was started with
+    __pid_file_alive "/run/init.d/$srvc.pid" && return 0
+    __pid_file_alive "/run/healthcheck/$srvc" && return 0
     [ $count -gt 0 ] && sleep 1
     count=$((count - 1))
   done
@@ -161,16 +167,12 @@ __pgrep() {
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 __find_file_relative() {
   [ -e "$1" ] || return 0
-  find "$1"/* -not -path '*env/*' -not -path '*/.git/*' -not -name '.git' -type f 2>/dev/null \
-    | sort -u \
-    | sed "s|^$1/||" || true
+  find "$1"/* -not -path '*env/*' -not -path '*/.git/*' -not -name '.git' -type f 2>/dev/null | sort -u | sed "s|^$1/||" || true
 }
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 __find_directory_relative() {
   [ -d "$1" ] || return 0
-  find "$1"/* -not -path '*env/*' -not -path '*/.git/*' -not -name '.git' -type d 2>/dev/null \
-    | sort -u \
-    | sed "s|^$1/||" || true
+  find "$1"/* -not -path '*env/*' -not -path '*/.git/*' -not -name '.git' -type d 2>/dev/null | sort -u | sed "s|^$1/||" || true
 }
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 __pid_exists() { [ -n "$1" ] && [ -d "/proc/$1" ]; }
@@ -233,7 +235,8 @@ __no_exit() {
     rm -f /run/.no_exit.pid 2>/dev/null || true
   fi
 
-  exec bash -c "
+  # the list is passed as data so nothing in it is ever parsed as code
+  MONITOR_SERVICES="$monitor_services" exec bash -c "
     trap 'echo \"Container shutdown requested\"; rm -f /run/.no_exit.pid /run/*.pid; exit 0' TERM INT
     echo \$\$ > /run/.no_exit.pid
     failed_services=\"\"
@@ -247,8 +250,8 @@ __no_exit() {
     fi
 
     while true; do
-      if [ -n \"$monitor_services\" ] && [ \"$monitor_services\" != \"tini\" ]; then
-        for service in \$(echo \"$monitor_services\" | tr ',' ' '); do
+      if [ -n \"\$MONITOR_SERVICES\" ] && [ \"\$MONITOR_SERVICES\" != \"tini\" ]; then
+        for service in \${MONITOR_SERVICES//,/ }; do
           if [ \"\$service\" != \"tini\" ] && ! pgrep -x \"\$service\" >/dev/null 2>&1; then
             echo \"WARNING: Service \$service is not running\" >&2
             failed_services=\"\$failed_services \$service\"
@@ -553,8 +556,7 @@ __init_nginx() {
 __init_php() {
   command -v php &>/dev/null || return 0
   local php_etc="${PHP_INI_DIR:-$(__find_php_ini)}"
-  __init_service_conf "/config/php" "${php_etc:-/etc/php}" \
-    "/etc/php.ini" "/etc/php-fpm" "/etc/php-fpm.conf"
+  __init_service_conf "/config/php" "${php_etc:-/etc/php}" "/etc/php.ini" "/etc/php-fpm" "/etc/php-fpm.conf"
   return 0
 }
 # - - - - - - - - - - - - - - - - - - - - - - - - -
@@ -618,6 +620,7 @@ __run_once() {
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 # run program ever n minutes
 __cron() {
+  local pid="" interval=""
   local bin=""
   if [ "$1" = "--pid" ]; then
     pid="$2"
@@ -734,10 +737,11 @@ __generate_random_uids() {
 }
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 __setup_directories() {
+  local filedirs="" application_files=""
   APPLICATION_DIRS="${APPLICATION_DIRS//,/ }"
-  APPLICATION_FILES="${APPLICATION_FILES//,/ }"
+  local APPLICATION_FILES="${APPLICATION_FILES//,/ }"
   ADD_APPLICATION_DIRS="${ADD_APPLICATION_DIRS//,/ }"
-  ADD_APPLICATION_FILES="${ADD_APPLICATION_FILES//,/ }"
+  local ADD_APPLICATION_FILES="${ADD_APPLICATION_FILES//,/ }"
   [ -n "$ENV_WWW_ROOT_DIR" ] && export WWW_ROOT_DIR="$ENV_WWW_ROOT_DIR"
   # Setup WWW_ROOT_DIR
   if [ "$IS_WEB_SERVER" = "yes" ]; then
@@ -776,6 +780,7 @@ __setup_directories() {
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 # set user on files/folders
 __fix_permissions() {
+  local change_user="" change_group="" permissions=""
   change_user="${1:-${SERVICE_USER:-root}}"
   change_group="${2:-${SERVICE_GROUP:-$change_user}}"
   if [ -n "$RUNAS_USER" ] && [ "$RUNAS_USER" != "root" ]; then
@@ -811,35 +816,46 @@ __check_for_guid() { awk -F: -v n="$1" '$3==n {found=1; exit} END {exit !found}'
 __check_for_user() { awk -F: -v n="$1" '$1==n {found=1; exit} END {exit !found}' /etc/passwd 2>/dev/null; }
 __check_for_group() { awk -F: -v n="$1" '$1==n {found=1; exit} END {exit !found}' /etc/group 2>/dev/null; }
 # - - - - - - - - - - - - - - - - - - - - - - - - -
-# strict match on process name or script name, never on arbitrary arguments
-__proc_running() {
-  local name="${1##*/}" dir arg0 arg1
-  [ -n "$name" ] || return 1
-  pgrep -x "$name" &>/dev/null && return 0
+# match process or script names against a pattern, reading /proc without forking
+__proc_match() {
+  local pattern="$1" dir="" comm="" arg0="" arg1=""
   for dir in /proc/[0-9]*; do
-    arg0="" arg1=""
+    comm="" arg0="" arg1=""
+    { read -r comm <"$dir/comm"; } 2>/dev/null
+    [[ "$comm" == $pattern ]] && return 0
     { IFS= read -r -d '' arg0; IFS= read -r -d '' arg1; } 2>/dev/null <"$dir/cmdline"
     arg0="${arg0%% *}"
     arg0="${arg0%:}"
     arg0="${arg0##*/}"
-    [ "$arg0" = "$name" ] && return 0
+    [[ "$arg0" == $pattern ]] && return 0
     case "$arg0" in
-    sh | bash | dash | ash | node | python* | perl* | ruby* | php*) [ "${arg1##*/}" = "$name" ] && return 0 ;;
+    sh | bash | dash | ash | node | python* | perl* | ruby* | php*) [[ "${arg1##*/}" == $pattern ]] && return 0 ;;
     esac
   done
   return 1
 }
 # - - - - - - - - - - - - - - - - - - - - - - - - -
+# strict match on one exact name, never on arbitrary arguments
+__proc_running() {
+  local name="${1##*/}"
+  [ -n "$name" ] || return 1
+  __proc_match "@($name)"
+}
+# - - - - - - - - - - - - - - - - - - - - - - - - -
 # a PID file owner started before the file was written; a reused PID started after it
 __pid_file_alive() {
-  local file="$1" pid stat btime mtime ticks
+  local file="$1" pid stat btime="" mtime ticks key value
   [ -f "$file" ] || return 1
   { read -r pid <"$file"; } 2>/dev/null || [ -n "$pid" ] || return 1
+  # healthcheck files hold "name: pid"
+  pid="${pid##*: }"
   [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null || return 1
   { read -r stat <"/proc/$pid/stat"; } 2>/dev/null || return 1
   # fields after the command name; index 19 is starttime in USER_HZ (100) ticks
   read -r -a ticks <<<"${stat##*) }"
-  btime="$(awk '$1 == "btime" { print $2 }' /proc/stat 2>/dev/null)"
+  while read -r key value; do
+    [ "$key" = "btime" ] && btime="$value" && break
+  done </proc/stat
   mtime="$(stat -c %Y "$file" 2>/dev/null)"
   [ -n "$btime" ] && [ -n "$mtime" ] || return 0
   [ $((btime + ticks[19] / 100)) -le $((mtime + 1)) ]
@@ -982,7 +998,8 @@ __create_service_user() {
   # Create user if needed (only if group creation succeeded)
   if [ $exitStatus -eq 0 ] && [ -n "$create_user" ] && ! __check_for_user "$create_user"; then
     echo "Creating system user '$create_user' with UID $create_uid"
-    if ! useradd --system --uid "$create_uid" --gid "$create_group" --comment "Account for $create_user" --home-dir "$create_home_dir" --shell /bin/false "$create_user" 2>&1 | tee -a "$log_file"; then
+    if ! useradd --system --uid "$create_uid" --gid "$create_group" --comment "Account for $create_user" --home-dir "$create_home_dir" --shell /bin/false "$create_user" 2>&1 |
+      tee -a "$log_file"; then
       echo "Error: Failed to create user '$create_user'" >&2
       exitStatus=$((exitStatus + 1))
     elif ! grep -shq -- "^$create_user:" "/etc/passwd"; then
@@ -1029,6 +1046,7 @@ __create_service_user() {
 }
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 __create_env_file() {
+  local create_env=""
   local dir=""
   local envStatus=0
   local envFile=("${@:-}")
@@ -1055,6 +1073,7 @@ __exec_command() {
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 # Setup the server init scripts
 __start_init_scripts() {
+  local init="" name="" service="" name_variant="" file_pid=""
   [ "$1" = " " ] && shift 1
   if [ "$DEBUGGER" = "on" ]; then
     echo "Enabling debugging"
@@ -1086,7 +1105,7 @@ __start_init_scripts() {
 
   if [ "$init_count" -eq 0 ] || [ ! -d "$init_dir" ]; then
     mkdir -p "/data/logs/init"
-    while :; do echo "Running: $(date)" >"/data/logs/init/keep_alive" && sleep 3600; done &
+    while :; do printf 'Running: %(%a %b %e %H:%M:%S %Z %Y)T\n' -1 >"/data/logs/init/keep_alive" && sleep 3600; done &
   else
     if [ -d "$init_dir" ]; then
       local sample
@@ -1193,11 +1212,12 @@ __start_init_scripts() {
     fi
   fi
 
-  printf '%s\n' "$SERVICE_NAME started on $(date)" >"/data/logs/start.log"
+  printf '%s started on %(%a %b %e %H:%M:%S %Z %Y)T\n' "$SERVICE_NAME" -1 >"/data/logs/start.log"
   return $retstatus
 }
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 __setup_mta() {
+  local symlink_files="" file="" f=""
   # Check for an installed MTA binary — directories alone cannot be trusted because
   # /etc/postfix ships in some base images (casjaysdev/alpine) even without postfix.
   command -v msmtp &>/dev/null || command -v ssmtp &>/dev/null || command -v postfix &>/dev/null || return 0
@@ -1258,10 +1278,10 @@ EOF
       # and creates "from" (etc) as a symlink to it — arguments were reversed here
       __symlink "/etc/msmtprc" "/config/msmtp/msmtprc"
       __initialize_replace_variables "/etc/msmtprc"
-      if grep -Eq '^[[:space:]]*host[[:space:]]*$' "/config/msmtp/msmtprc"; then
+      if grep -Eq -- '^[[:space:]]*host[[:space:]]*$' "/config/msmtp/msmtprc"; then
         sed -i -E "s|^[[:space:]]*host[[:space:]]*$|host ${relay_server:-172.17.0.1}|" "/config/msmtp/msmtprc"
       fi
-      if grep -Eq '^[[:space:]]*from[[:space:]]*$' "/config/msmtp/msmtprc"; then
+      if grep -Eq -- '^[[:space:]]*from[[:space:]]*$' "/config/msmtp/msmtprc"; then
         sed -i -E "s|^[[:space:]]*from[[:space:]]*$|from ${account_user:-root}@${account_domain:-$HOSTNAME}|" "/config/msmtp/msmtprc"
       fi
       chmod 600 "/etc/msmtprc" 2>/dev/null || true
@@ -1303,13 +1323,13 @@ EOF
         __symlink "/etc/ssmtp/$file" "/config/ssmtp/$file"
         __initialize_replace_variables "/etc/ssmtp/$file"
       done
-      if grep -Eq '^[[:space:]]*hostname[[:space:]]*=[[:space:]]*$' "/config/ssmtp/ssmtp.conf"; then
+      if grep -Eq -- '^[[:space:]]*hostname[[:space:]]*=[[:space:]]*$' "/config/ssmtp/ssmtp.conf"; then
         sed -i -E "s|^[[:space:]]*hostname[[:space:]]*=[[:space:]]*$|hostname=$HOSTNAME|" "/config/ssmtp/ssmtp.conf"
       fi
-      if ! grep -Eq '^[[:space:]]*hostname[[:space:]]*=[[:space:]]*[^[:space:]#]+' "/config/ssmtp/ssmtp.conf"; then
+      if ! grep -Eq -- '^[[:space:]]*hostname[[:space:]]*=[[:space:]]*[^[:space:]#]+' "/config/ssmtp/ssmtp.conf"; then
         printf 'hostname=%s\n' "$HOSTNAME" >>"/config/ssmtp/ssmtp.conf"
       fi
-      if grep -Eq '^[[:space:]]*rewriteDomain[[:space:]]*=[[:space:]]*$' "/config/ssmtp/ssmtp.conf"; then
+      if grep -Eq -- '^[[:space:]]*rewriteDomain[[:space:]]*=[[:space:]]*$' "/config/ssmtp/ssmtp.conf"; then
         sed -i -E "s|^[[:space:]]*rewriteDomain[[:space:]]*=[[:space:]]*$|rewriteDomain=$local_hostname|" "/config/ssmtp/ssmtp.conf"
       fi
       if [ -f "/etc/ssmtp/revaliases" ] && [ ! -f "/config/ssmtp/revaliases" ]; then
@@ -1368,7 +1388,7 @@ EOF
       done
       __initialize_replace_variables "/etc/postfix"
       # Repair persisted configs created while every container hostname value was empty.
-      if ! grep -Eq '^[[:space:]]*myhostname[[:space:]]*=[[:space:]]*[^[:space:]#]+' "/config/postfix/main.cf"; then
+      if ! grep -Eq -- '^[[:space:]]*myhostname[[:space:]]*=[[:space:]]*[^[:space:]#]+' "/config/postfix/main.cf"; then
         postconf -c /config/postfix -e "myhostname = $HOSTNAME"
       fi
       touch "/config/postfix/aliases" "/config/postfix/mynetworks" "/config/postfix/transport"
@@ -1485,6 +1505,7 @@ __initialize_db_users() {
 }
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 __initialize_system_etc() {
+  local d="" f="" etc_file="" conf_file=""
   local conf_dir="$1"
   local dir=""
   local files=""
@@ -1512,6 +1533,7 @@ __initialize_system_etc() {
 }
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 __initialize_custom_bin_dir() {
+  local create_bin_template="" create_bin_name=""
   local SET_USR_BIN=""
   [ -d "/data/bin" ] && SET_USR_BIN+="$(__find /data/bin f) "
   [ -d "/config/bin" ] && SET_USR_BIN+="$(__find /config/bin f) "
@@ -1655,6 +1677,7 @@ __switch_to_user() {
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 # usage backup "days" "hours"
 __backup() {
+  local excl=""
   local dirs=() backup_dir backup_name backup_exclude runTime cronTime maxDays
   if test -n "$1" && test -z "${1//[0-9]/}"; then
     maxDays="$1"
@@ -1674,8 +1697,8 @@ __backup() {
   local logDir="/data/log/backups"
   maxDays="${BACKUP_MAX_DAYS:-$maxDays}"
   cronTime="${BACKUP_RUN_CRON:-$cronTime}"
-  backup_dir="$BACKUP_DIR/$(date +'%y/%m')"
-  backup_name="$(date +'%d_%H-%M').tar.gz"
+  printf -v backup_dir '%s/%(%y/%m)T' "$BACKUP_DIR" -1
+  printf -v backup_name '%(%d_%H-%M)T.tar.gz' -1
   backup_exclude="/data/logs $BACKUP_DIR $BACK_EXCLUDE_DIR"
   [ -d "/data" ] && dirs+=("/data")
   [ -d "/config" ] && dirs+=("/config")
@@ -1691,7 +1714,7 @@ __backup() {
   fi
   echo "$$" >"$pidFile"
   trap 'rm -f /run/.backup.pid' EXIT INT TERM
-  echo "Starting backup in $(date)" >>"$logDir/$CONTAINER_NAME"
+  printf 'Starting backup in %(%a %b %e %H:%M:%S %Z %Y)T\n' -1 >>"$logDir/$CONTAINER_NAME"
   local tar_excludes=()
   for excl in $backup_exclude; do
     tar_excludes+=("--exclude=$excl")
@@ -1699,11 +1722,11 @@ __backup() {
   tar "${tar_excludes[@]}" -cfvz "$backup_dir/$backup_name" "${dirs[@]}" 2>/dev/stderr >>"$logDir/$CONTAINER_NAME" || exitCodeP=1
   if [ $exitCodeP -eq 0 ]; then
     echo "Backup has completed and saved to: $backup_dir/$backup_name"
-    printf '%s\n\n' "Backup has completed on $(date)" >>"$logDir/$CONTAINER_NAME"
+    printf 'Backup has completed on %(%a %b %e %H:%M:%S %Z %Y)T\n\n' -1 >>"$logDir/$CONTAINER_NAME"
   else
     __rm "${backup_dir:?}/$backup_name"
     echo "Backup has failed - log file saved to: $logDir/$CONTAINER_NAME" >&2
-    printf '%s\n\n' "Backup has completed on $(date)" >>"$logDir/$CONTAINER_NAME"
+    printf 'Backup has completed on %(%a %b %e %H:%M:%S %Z %Y)T\n\n' -1 >>"$logDir/$CONTAINER_NAME"
     exitStatus=1
   fi
   [ -f "$pidFile" ] && __rm "$pidFile"

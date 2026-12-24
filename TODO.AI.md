@@ -6,5 +6,5 @@
 - bin/setupmgr: add missing `local` declarations (`__sudo`, download/extract helpers, lua/deno/bun/nodejs/powershell/jekyll/rbenv/broot/nushell/watchexec setup functions)
 - bin/setupmgr: replace `echo | cut` in GPU and desktop detection with parameter expansion
 - bin/setupmgr: fix lines over 180 characters and needlessly split statements (script-lint findings)
-- templates/scripts/functions/docker-entrypoint: pre-existing script-lint findings (missing `local`, `su_cmd` naming, `grep -Eq` without `--`, `return 10` exit code, one long line, needless line splits)
+- templates/scripts/functions/docker-entrypoint: `su_cmd` lacks the `__` prefix and helpers return 10 for errors; left because service scripts in image repos call them
 - bin/composemgr: `remove` deletes every `/srv/$USER` bind-mount path named in the compose file, including ones shared with other projects (left as it has always worked)

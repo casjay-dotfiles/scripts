@@ -68,6 +68,8 @@ Dependency graph takes priority over label order. Numbered/lettered sequence is 
 - `name` without braces = literal text
 - "We are working on X" = sets the active working set until user redirects
 - "We are moving to Y" / "we need to fix Z" = redirect
+- "Fix bugs" = fix **all** of the bugs found, and keep the same functionality: defaults, commands, flags, prompts and output behave as before. Anything that would change how a script works is reported and asked about, never done as part of the fix
+- When fixing, compare against the script as it was before the first edit of the task, not against your own earlier fix
 
 ---
 

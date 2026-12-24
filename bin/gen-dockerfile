@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # shellcheck shell=bash
 # - - - - - - - - - - - - - - - - - - - - - - - - -
-##@Version           :  202612230741-git
+##@Version           :  202612241248-git
 # @@Author           :  Jason Hempstead
 # @@Contact          :  git-admin@casjaysdev.pro
 # @@License          :  WTFPL
@@ -21,7 +21,7 @@
 # shellcheck disable=SC1001,SC1003,SC2001,SC2003,SC2016,SC2031,SC2090,SC2115,SC2120,SC2155,SC2199,SC2229,SC2317,SC2329
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 APPNAME="${0##*/}"
-VERSION="202612230741-git"
+VERSION="202612241248-git"
 SCRIPT_EXEC="$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || realpath "${BASH_SOURCE[0]}" 2>/dev/null || printf '%s' "$0")"
 USER="${SUDO_USER:-$USER}"
 RUN_USER="${RUN_USER:-$USER}"
@@ -663,11 +663,19 @@ __resolve_repo_settings() {
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 __init_git() {
   gitignore --dir "$GEN_DOCKERFILE_CWD" default --automated &>/dev/null && printf_purple "Created $GEN_DOCKERFILE_CWD/.gitignore"
+  # unanchored env/ and tmp/ rules would also hide the image files of the same names
+  [ -f "$GEN_DOCKERFILE_CWD/.gitignore" ] && sed -i 's#^env/$#/env/#;s#^tmp/$#/tmp/#' "$GEN_DOCKERFILE_CWD/.gitignore"
   gen-gitattr --dir "$GEN_DOCKERFILE_CWD" default --automated &>/dev/null && printf_purple "Created $GEN_DOCKERFILE_CWD/.gitattributes"
   # Create .dockerignore
   __dockerignore &>/dev/null && printf_purple "Created $GEN_DOCKERFILE_CWD/.dockerignore"
   # create README.md
-  [ -f "$GEN_DOCKERFILE_CWD/README.md" ] || { gen-readme projects docker.md "$GEN_DOCKERFILE_CWD/README.md" &>/dev/null && printf_purple "Created $GEN_DOCKERFILE_CWD/README.md"; }
+  if [ ! -f "$GEN_DOCKERFILE_CWD/README.md" ]; then
+    if gen-readme --registry "$GEN_DOCKERFILE_SET_ORG" projects docker.md "$GEN_DOCKERFILE_CWD/README.md" &>/dev/null; then
+      # an image that exposes no port must not document one
+      [ -n "$SERVICE_PORT" ] || sed -i '/^-p 80:80/d;/^ *ports:$/d;/^ *- "\{0,1\}80:80"\{0,1\}$/d' "$GEN_DOCKERFILE_CWD/README.md"
+      printf_purple "Created $GEN_DOCKERFILE_CWD/README.md"
+    fi
+  fi
   # create LICENSE.md
   [ -f "$GEN_DOCKERFILE_CWD/LICENSE.md" ] || { gen-license wtfpl "$GEN_DOCKERFILE_CWD/LICENSE.md" &>/dev/null && printf_purple "Created $GEN_DOCKERFILE_CWD/LICENSE.md"; }
   printf_green "Using $repo as VCS url"
@@ -786,6 +794,9 @@ __reset_env_script_vars() {
   ENV_AUTHOR=""
   ENV_DISTRO_TAG=""
   ENV_DOCKERFILE=""
+  ENV_ENTRYPOINT=""
+  ENV_HEALTHCHECK=""
+  ENV_STOPSIGNAL=""
   ENV_GIT_REPO_URL=""
   ENV_IMAGE_TAG=""
   ENV_MAINTAINER=""
@@ -1203,7 +1214,7 @@ __scratch() {
 __web() {
   Dfile="${1:-$file}"
   [ -n "$ENV_PACKAGES" ] && packages="$ENV_PACKAGES" || packages="${GEN_DOCKER_FILE_PKGS_ALL//,/ } ${GEN_DOCKER_FILE_PKGS_DEBIAN//,/ }"
-  packages="$(__trim "$packages xorg x11-apps")"
+  packages="$(__merge_packages "$packages" "xorg x11-apps")"
   if [ -f "$GEN_DOCKERFILE_CONFIG_DIR/templates/web.template" ]; then
     __render_templates_to_file "$Dfile" "$GEN_DOCKERFILE_CONFIG_DIR/templates/web.template"
   else
@@ -1215,7 +1226,7 @@ __web() {
 __xorg() {
   Dfile="${1:-$file}"
   [ -n "$ENV_PACKAGES" ] && packages="$ENV_PACKAGES" || packages="${GEN_DOCKER_FILE_PKGS_ALL//,/ } ${GEN_DOCKER_FILE_PKGS_DEBIAN//,/ }"
-  packages="$(__trim "$packages xorg x11-apps")"
+  packages="$(__merge_packages "$packages" "xorg x11-apps")"
   if [ -f "$GEN_DOCKERFILE_CONFIG_DIR/templates/xorg.template" ]; then
     __render_templates_to_file "$Dfile" "$GEN_DOCKERFILE_CONFIG_DIR/templates/xorg.template"
   else
@@ -1313,6 +1324,8 @@ __set_variables() {
   [ -n "$GEN_DOCKERFILE_SET_GIT_REPO" ] && has_explicit_git_override="true"
   [ -n "$GEN_DOCKERFILE_SET_GIT_REPO_URL" ] && has_explicit_git_override="true"
   # Set variables from .env.scripts file
+  # a list wrapped over several lines would leave stray lines in the Dockerfile
+  ENV_PACKAGES="${ENV_PACKAGES//[$'\n\t\\']/ }"
   [ -n "$ENV_PACKAGES" ] && packages="$ENV_PACKAGES"
   [ -n "$ENV_VENDOR" ] && GEN_DOCKERFILE_VENDOR="$ENV_VENDOR"
   [ -n "$ENV_AUTHOR" ] && GEN_DOCKERFILE_AUTHOR="$ENV_AUTHOR"
@@ -1471,7 +1484,18 @@ GEN_DOCKERFILE_DEFAULT_REGISTRY_ORG="${GEN_DOCKERFILE_DEFAULT_REGISTRY_ORG:-casj
 GEN_DOCKERFILE_ORG_REGISTRY_MAP="${GEN_DOCKERFILE_ORG_REGISTRY_MAP:-dockersrc:casjaysdev,casjaysdevdocker:casjaysdevdocker}"
 # Org of the project being generated — auto-detected from the parent dir of $PWD;
 # override via env when invoking gen-dockerfile from outside the project tree
-GEN_DOCKERFILE_APP_DIR="${GEN_DOCKERFILE_APP_DIR:-$(basename -- "$(dirname -- "$PWD")")}"
+# --dir names the project, so read it before the options are parsed
+_app_path="$PWD" _prev_arg=""
+for _arg in "$@"; do
+  case "$_arg" in
+  --dir=*) _app_path="${_arg#--dir=}" ;;
+  *) [ "$_prev_arg" = "--dir" ] && _app_path="$_arg" ;;
+  esac
+  _prev_arg="$_arg"
+done
+[[ "$_app_path" == /* ]] || _app_path="$PWD/$_app_path"
+GEN_DOCKERFILE_APP_DIR="${GEN_DOCKERFILE_APP_DIR:-$(basename -- "$(dirname -- "${_app_path%/}")")}"
+unset _app_path _prev_arg _arg
 GEN_DOCKER_GIT_ORG="${GEN_DOCKER_GIT_ORG:-$GEN_DOCKERFILE_DEFAULT_GIT_ORG}"
 GEN_DOCKER_REGISTRY_ORG="${GEN_DOCKER_REGISTRY_ORG:-$GEN_DOCKERFILE_DEFAULT_REGISTRY_ORG}"
 GEN_DOCKERFILE_GIT_BASE="${GEN_DOCKERFILE_GIT_BASE:-https://github.com}"
@@ -1506,6 +1530,15 @@ else
   GEN_DOCKER_SPECIFY_IMAGE_SOURCE_DEBIAN="${GEN_DOCKER_SPECIFY_IMAGE_SOURCE_DEBIAN:-debian}"
   GEN_DOCKER_SPECIFY_IMAGE_SOURCE_UBUNTU="${GEN_DOCKER_SPECIFY_IMAGE_SOURCE_UBUNTU:-ubuntu}"
   GEN_DOCKER_SPECIFY_IMAGE_SOURCE_ARCHLINUX="${GEN_DOCKER_SPECIFY_IMAGE_SOURCE_ARCHLINUX:-archlinux}"
+fi
+# - - - - - - - - - - - - - - - - - - - - - - - - -
+# base image repos always build from upstream, whatever the user config names
+if [ "${GEN_DOCKERFILE_APP_DIR}" = "dockersrc" ]; then
+  GEN_DOCKER_SPECIFY_IMAGE_SOURCE_RHEL="almalinux"
+  GEN_DOCKER_SPECIFY_IMAGE_SOURCE_ALPINE="alpine"
+  GEN_DOCKER_SPECIFY_IMAGE_SOURCE_DEBIAN="debian"
+  GEN_DOCKER_SPECIFY_IMAGE_SOURCE_UBUNTU="ubuntu"
+  GEN_DOCKER_SPECIFY_IMAGE_SOURCE_ARCHLINUX="archlinux"
 fi
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 # Built image registry source

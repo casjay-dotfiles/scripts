@@ -238,13 +238,15 @@ EOF
   cmd_exists dockermgr && timeout 30 dockermgr --cron &>/dev/null || true
   grep 'Defaults.*.env_reset' "/etc/sudoers" | grep -q '!' || sudo sed -i 's|env_reset|!env_reset|g' "/etc/sudoers"
   grep 'Defaults.*.secure_path' "/etc/sudoers" && sudo sed -i 's|secure_path =.*|secure_path = "/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin"|g' "/etc/sudoers"
-  rm -f "$bashCompDir/_my_scripts_completions"
+  if [ -f "/etc/cron.d/certbot" ]; then rm -f "/etc/cron.d/certbot";fi
+  if [ -f "$bashCompDir/_my_scripts_completions" ];then rm -f "$bashCompDir/_my_scripts_completions";fi
   echo 'for f in '"$CASJAYSDEVDIR/completions"/*.bash'; do source "$f" >/dev/null 2>&1; done' >"$bashCompDir/_my_scripts_completions.bash"
   printf '%s: %s\n' "$(__os_name)" "$(__os_version)" | sed 's| [lL]inux:||g' | sudo tee -p "$verDir/osversion.txt" &>/dev/null
   printf '# pull scripts, then update 5 minutes later\n' | sudo tee -p "/etc/cron.d/systemmgr" &>/dev/null
   printf '0 4 * * * root git -C %s pull --quiet --ff-only >/var/log/systemmgr-pull 2>&1\n' "$APPDIR" | sudo tee -a -p "/etc/cron.d/systemmgr" &>/dev/null
   printf '5 4 * * * root %s update scripts cron ssl >/var/log/systemmgr\n' "$APPDIR/bin/systemmgr" | sudo tee -a -p "/etc/cron.d/systemmgr" &>/dev/null
   printf '# Fix resolver\n*/5 * * * * root [ -f "/etc/resolv.conf" ] || echo nameserver 1.1.1.1 >/etc/resolv.conf\n' | sudo tee -p "/etc/cron.d/update-resolver" &>/dev/null
+  printf '%s\n%s\n%s\n' "SHELL=/bin/sh" "PATH=/usr/local/sbin:/usr/local/bin:/sbin:/bin:/usr/sbin:/usr/bin" "0 */12 * * * root acme-cli --no-test >/dev/null"  sudo tee -p "/etc/cron.d/acme-cli" &>/dev/null
   __os_fix_name "$verDir/osversion.txt"
 }
 #

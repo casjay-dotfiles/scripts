@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # shellcheck shell=bash
 # - - - - - - - - - - - - - - - - - - - - - - - - -
-##@Version           :  202608311420-git
+##@Version           :  202612270633-git
 # @@Author           :  Jason Hempstead
 # @@Contact          :  jason@casjaysdev.pro
 # @@License          :  WTFPL
@@ -10,7 +10,7 @@
 # @@Created          :  Saturday, Aug 24, 2024 08:59 EDT
 # @@File             :  acme-cli
 # @@Description      :
-# @@Changelog        :  New script
+# @@Changelog        :  Fix IP certificate version notices and align dry-run ACME server selection
 # @@TODO             :  Better documentation
 # @@Other            :
 # @@Resource         :
@@ -21,7 +21,7 @@
 # shellcheck disable=SC1001,SC1003,SC2001,SC2003,SC2016,SC2031,SC2090,SC2115,SC2120,SC2155,SC2199,SC2229,SC2317,SC2329
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 APPNAME="${0##*/}"
-VERSION="202608311420-git"
+VERSION="202612270633-git"
 USER="${SUDO_USER:-$USER}"
 RUN_USER="${RUN_USER:-$USER}"
 USER_HOME="${USER_HOME:-$HOME}"
@@ -229,6 +229,7 @@ __help() {
   __printf_line "--dev                                  - Use Let's Encrypt staging server"
   __printf_line "--prod                                 - Use Let's Encrypt production server"
   __printf_line "--acme URL                             - Use custom ACME server URL"
+  __printf_line "Dry-run uses the selected server; --prod may issue a live test cert"
   __printf_head "- - - - - - - - - - - - - - - - - - - - - - - - -"
   __printf_opts "Commands"
   __printf_head "- - - - - - - - - - - - - - - - - - - - - - - - -"
@@ -436,14 +437,14 @@ __certbot_test() {
     while [ $setDebug -ne 0 ]; do debugLevel+="v" && setDebug=$((setDebug - 1)); done
     if [ "$type" = "renew" ]; then
       if [ "$ACME_CLI_CERT_DIR_EXPLICIT" = "true" ]; then
-        CERTBOT_COMMAND_TEST="renew -$debugLevel -n --dry-run --agree-tos $ACME_CLI_SET_EMAIL_OPTIONS --expand $ACME_CLI_OPTIONS --dns-rfc2136 --dns-rfc2136-credentials $ACME_CLI_CONF_FILE"
+        CERTBOT_COMMAND_TEST="renew $ACME_CLI_SERVER_OPTIONS -$debugLevel -n --dry-run --agree-tos $ACME_CLI_SET_EMAIL_OPTIONS --expand $ACME_CLI_OPTIONS --dns-rfc2136 --dns-rfc2136-credentials $ACME_CLI_CONF_FILE"
       else
-        CERTBOT_COMMAND_TEST="renew -$debugLevel -n --dry-run --agree-tos $ACME_CLI_SET_EMAIL_OPTIONS --expand --dns-rfc2136 --dns-rfc2136-credentials $ACME_CLI_CONF_FILE"
+        CERTBOT_COMMAND_TEST="renew $ACME_CLI_SERVER_OPTIONS -$debugLevel -n --dry-run --agree-tos $ACME_CLI_SET_EMAIL_OPTIONS --expand --dns-rfc2136 --dns-rfc2136-credentials $ACME_CLI_CONF_FILE"
       fi
       eval certbot $CERTBOT_COMMAND_TEST 2>"$ACME_CLI_LOG_ERROR_FILE" >/dev/null
       exitCode=$?
     else
-      CERTBOT_COMMAND_TEST="certonly -$debugLevel -n --dry-run --agree-tos $ACME_CLI_SET_EMAIL_OPTIONS --expand $ACME_CLI_OPTIONS --dns-rfc2136 --dns-rfc2136-credentials $ACME_CLI_CONF_FILE $ACME_CLI_DOMAIN_LIST"
+      CERTBOT_COMMAND_TEST="certonly $ACME_CLI_SERVER_OPTIONS -$debugLevel -n --dry-run --agree-tos $ACME_CLI_SET_EMAIL_OPTIONS --expand $ACME_CLI_OPTIONS --dns-rfc2136 --dns-rfc2136-credentials $ACME_CLI_CONF_FILE $ACME_CLI_DOMAIN_LIST"
       eval certbot $CERTBOT_COMMAND_TEST 2>"$ACME_CLI_LOG_ERROR_FILE" >/dev/null
       exitCode=$?
     fi
@@ -563,7 +564,7 @@ __is_private_ipv6() {
   # loopback
   "::1" | "::1%"*) return 0 ;;
   # link-local
-  "fe80:"* | "fe80::") return 0 ;;
+  "fe80:"*) return 0 ;;
   # ULA fc00::/7
   "fc"* | "fd"*) return 0 ;;
   *) return 1 ;;
@@ -644,16 +645,8 @@ CRON
 # Issue a short-lived IP address certificate for all global public IPs
 __certbot_ip_issue() {
   local cert_name="${ACME_CLI_IP_CERT_NAME:-ip-addresses}"
-  local ip ip_flags="" webroot certbot_plugin exitStatus
+  local ip_flags="${1:-}" webroot certbot_plugin exitStatus
   local email_opts="${ACME_CLI_SET_EMAIL_OPTIONS:---register-unsafely-without-email}"
-
-  # Collect all global public IPv4 and IPv6 addresses
-  while IFS= read -r ip; do
-    [ -n "$ip" ] && ip_flags+=" --ip-address $ip"
-  done < <(__get_public_ipv4)
-  while IFS= read -r ip; do
-    [ -n "$ip" ] && ip_flags+=" --ip-address $ip"
-  done < <(__get_public_ipv6)
 
   if [ -z "$ip_flags" ]; then
     printf_yellow "No global public IP addresses found — skipping IP cert"
@@ -669,7 +662,7 @@ __certbot_ip_issue() {
     certbot_plugin="--standalone"
   fi
 
-  \certbot certonly --non-interactive --agree-tos $email_opts \
+  \certbot certonly $ACME_CLI_SERVER_OPTIONS --non-interactive --agree-tos $email_opts \
     --preferred-profile shortlived \
     --cert-name "$cert_name" \
     $certbot_plugin \
@@ -688,9 +681,30 @@ __certbot_ip_issue() {
 # Auto-detect certbot version and manage IP address certificates
 __certbot_ip_auto() {
   local cert_name="${ACME_CLI_IP_CERT_NAME:-ip-addresses}"
-  local certbot_ver_str certbot_maj certbot_min
+  local certbot_ver_str certbot_maj certbot_min ip ip_flags=""
 
+  [ "$ACME_CLI_IP_AUTO_CHECKED" = "true" ] && return 0
+  ACME_CLI_IP_AUTO_CHECKED="true"
   __cmd_exists certbot || return 0
+
+  if [ -d "/etc/letsencrypt/live/$cert_name" ]; then
+    # Cert already exists: ensure hooks and cron are current
+    __certbot_ip_write_hooks
+    __certbot_ip_setup_cron
+    return 0
+  fi
+
+  # Only check IP-certificate support when issuance has a public IP to use
+  while IFS= read -r ip; do
+    [ -n "$ip" ] && ip_flags+=" --ip-address $ip"
+  done < <(__get_public_ipv4)
+  while IFS= read -r ip; do
+    [ -n "$ip" ] && ip_flags+=" --ip-address $ip"
+  done < <(__get_public_ipv6)
+  if [ -z "$ip_flags" ]; then
+    printf_yellow "No global public IP addresses found — skipping IP cert"
+    return 0
+  fi
 
   # Require certbot >= 5.3 for --ip-address and --preferred-profile support
   certbot_ver_str="$(\certbot --version 2>&1 | \grep -oE -- '[0-9]+\.[0-9]+\.[0-9]+' | \head -1)"
@@ -698,23 +712,12 @@ __certbot_ip_auto() {
   certbot_min="${certbot_ver_str#*.}"
   certbot_min="${certbot_min%%.*}"
 
-  if [ -z "$certbot_maj" ] || [ "$certbot_maj" -lt 5 ] 2>/dev/null; then
-    printf_yellow "certbot >= 5.3 required for IP certificates (found ${certbot_ver_str:-unknown}) — skipping"
-    return 0
-  fi
-  if [ "$certbot_maj" -eq 5 ] && [ "${certbot_min:-0}" -lt 3 ] 2>/dev/null; then
+  if [ -z "$certbot_maj" ] || (( certbot_maj < 5 || (certbot_maj == 5 && certbot_min < 3) )); then
     printf_yellow "certbot >= 5.3 required for IP certificates (found ${certbot_ver_str:-unknown}) — skipping"
     return 0
   fi
 
-  if [ -d "/etc/letsencrypt/live/$cert_name" ]; then
-    # Cert already exists: ensure hooks and cron are current
-    __certbot_ip_write_hooks
-    __certbot_ip_setup_cron
-  else
-    # No cert yet: attempt to issue one
-    __certbot_ip_issue
-  fi
+  __certbot_ip_issue "$ip_flags"
 }
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 __generate_domain_list() {

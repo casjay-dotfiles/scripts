@@ -63,6 +63,7 @@ containers/     Dockerfiles + docker-compose.yml for distro testing
 - `detectostype` — OS/distro/arch detection (safe to source)
 - `captive-auth` — captive portal detection and login automation
 - `update-lecerts` — Let's Encrypt certificate renewal automation
+- `acme-cli` — issue and renew Let's Encrypt certificates, with automatic IP certificate support on Certbot 5.3+ hosts with public IPs
 - `proxmox-cli` — Proxmox VE management helpers
 
 **Development tooling**

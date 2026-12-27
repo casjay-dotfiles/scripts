@@ -21,6 +21,8 @@ names and actions in plain Docker Compose progress output when supported.
 `setupmgr update` updates only tools installed through setupmgr.
 `setupmgr` also installs static Linux amd64/arm64 builds of aria2, Icecast,
 IceS 0.x, and Tor from the binmgr repositories.
+`acme-cli` dry-runs use the selected ACME server; with `--prod`, Certbot may
+issue and discard a live certificate.
 
 ## Virtual machine cleanup
 

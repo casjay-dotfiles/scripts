@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # shellcheck shell=bash
 # - - - - - - - - - - - - - - - - - - - - - - - - -
-##@Version           :  202608311420-git
+##@Version           :  202612281200-git
 # @@Author           :  Jason Hempstead
 # @@Contact          :  jason@casjaysdev.pro
 # @@License          :  WTFPL
@@ -21,7 +21,7 @@
 # shellcheck disable=SC1001,SC1003,SC2001,SC2003,SC2016,SC2031,SC2090,SC2115,SC2120,SC2155,SC2199,SC2229,SC2317,SC2329
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 APPNAME="${0##*/}"
-VERSION="202608311420-git"
+VERSION="202612281200-git"
 USER="${SUDO_USER:-$USER}"
 RUN_USER="${RUN_USER:-$USER}"
 USER_HOME="${USER_HOME:-$HOME}"
@@ -45,6 +45,51 @@ export CASJAYSDEV_TITLE_PREV="${CASJAYSDEV_TITLE_PREV:-${CASJAYSDEV_TITLE_SET:-$
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 # pipes fail
 set -o pipefail
+# - - - - - - - - - - - - - - - - - - - - - - - - -
+__is_true() {
+  local value="${1:-}"
+  value="${value#"${value%%[![:space:]]*}"}"
+  value="${value%"${value##*[![:space:]]}"}"
+  case "${value,,}" in
+  1|y|t|yes|true|on|ok|okay|enable|enabled|yep|yup|yeah|ja|aye|si|oui|da|hai|affirmative|accept|allow|grant|agree|approve|confirm|permit|\
+  include|active|sure|totally|always) return 0 ;;
+  *) return 1 ;;
+  esac
+}
+__is_false() {
+  local value="${1:-}"
+  value="${value#"${value%%[![:space:]]*}"}"
+  value="${value%"${value##*[![:space:]]}"}"
+  case "${value,,}" in
+  0|n|f|no|false|off|disable|disabled|nope|nah|nay|nee|nix|nein|non|niet|iie|lie|negative|reject|\
+  block|revoke|deny|disagree|decline|cancel|forbid|exclude|inactive|noway|never|none) return 0 ;;
+  *) return 1 ;;
+  esac
+}
+__clean_generated_file() {
+  local generated_file="${1:-}" temp_file=""
+  [ -f "$generated_file" ] && [ ! -L "$generated_file" ] || return 1
+  temp_file="$(mktemp "${generated_file}.tmp.XXXXXX")" || return 1
+  if ! cp -p "$generated_file" "$temp_file"; then
+    rm -- "$temp_file" 2>/dev/null
+    return 1
+  fi
+  if ! awk '
+    { sub(/[ \t]+$/, ""); lines[NR] = $0 }
+    END {
+      last = NR
+      while (last > 0 && lines[last] == "") last--
+      for (line = 1; line <= last; line++) print lines[line]
+    }
+  ' "$generated_file" >"$temp_file"; then
+    rm -- "$temp_file" 2>/dev/null
+    return 1
+  fi
+  if ! mv -- "$temp_file" "$generated_file"; then
+    rm -- "$temp_file" 2>/dev/null
+    return 1
+  fi
+}
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 # Import functions
 CASJAYSDEVDIR="${CASJAYSDEVDIR:-/usr/local/share/CasjaysDev/scripts}"
@@ -111,7 +156,7 @@ __am_i_online() {
 }
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 # colorization
-if [ -n "${NO_COLOR+x}" ] || [ "$SHOW_RAW" = "true" ]; then
+if [ -n "${NO_COLOR+x}" ] || __is_true "${SHOW_RAW:-}"; then
   NC=""
   RESET=""
   BLACK=""
@@ -155,7 +200,7 @@ __list_options() {
 # create the config file
 __gen_config() {
   local NOTIFY_CLIENT_NAME="$APPNAME"
-  if [ "$INIT_CONFIG" != "TRUE" ]; then
+  if ! __is_true "$INIT_CONFIG"; then
     printf_blue "Generating the config file in"
     printf_cyan "$GEN_SCRIPT_CONFIG_DIR/$GEN_SCRIPT_CONFIG_FILE"
   fi
@@ -209,7 +254,7 @@ GEN_SCRIPT_NOTIFY_CLIENT_URGENCY="${GEN_SCRIPT_NOTIFY_CLIENT_URGENCY:-}"
 EOF
   if builtin type -t __gen_config_local | grep -q 'function'; then __gen_config_local; fi
   if [ -f "$GEN_SCRIPT_CONFIG_DIR/$GEN_SCRIPT_CONFIG_FILE" ]; then
-    [ "$INIT_CONFIG" = "TRUE" ] || printf_green "Your config file for $APPNAME has been created"
+    __is_true "$INIT_CONFIG" || printf_green "Your config file for $APPNAME has been created"
     . "$GEN_SCRIPT_CONFIG_DIR/$GEN_SCRIPT_CONFIG_FILE"
     exitCode=0
   else
@@ -296,7 +341,7 @@ __sudoif() {
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 # Run command as root
 requiresudo() {
-  if [ "$GEN_SCRIPT_REQUIRE_SUDO" = "yes" ] && [ -z "$GEN_SCRIPT_REQUIRE_SUDO_RUN" ]; then
+  if __is_true "$GEN_SCRIPT_REQUIRE_SUDO" && [ -z "$GEN_SCRIPT_REQUIRE_SUDO_RUN" ]; then
     export GEN_SCRIPT_REQUIRE_SUDO="no"
     export GEN_SCRIPT_REQUIRE_SUDO_RUN="true"
     __sudo "$@"
@@ -453,7 +498,7 @@ __get_prev() {
   command="$(__fullfilename "$filename")"
   if [ -f "$command" ] && __check_header "$command"; then
     if [ -z "$get_prev_shown" ]; then
-      [ "$GEN_SCRIPT_SILENT" = "true" ] || printf_green "setting desc todo other and res from $(basename -- "$command" 2>/dev/null)"
+      __is_true "$GEN_SCRIPT_SILENT" || printf_green "setting desc todo other and res from $(basename -- "$command" 2>/dev/null)"
     fi
     get_desc="$(__get_header 'Description' || echo)"
     get_changelog="$(__get_header 'Changelog' || echo)"
@@ -482,7 +527,7 @@ __no_header() {
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 __set_header() {
   __header_opts "$@"
-  [ "$GEN_SCRIPT_SILENT" = "true" ] || printf_blue "Setting header options for ${header_type:-system}"
+  __is_true "$GEN_SCRIPT_SILENT" || printf_blue "Setting header options for ${header_type:-system}"
 }
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 # Set up options
@@ -625,7 +670,7 @@ __copy_templates() {
       exitCodeT=1
     fi
   elif [ "$(__count_dir $GEN_SCRIPT_TEMPLATE_DIR "3")" -ne 0 ]; then
-    if [ "$GEN_SCRIPT_COPY_CONFIRM" != "no" ]; then
+    if ! __is_false "$GEN_SCRIPT_COPY_CONFIRM"; then
       printf_read_question 6 "Would you like overwrite current files" "1" "COPY" ""
       if printf_answer_yes "$COPY"; then
         __copy_files
@@ -693,6 +738,7 @@ __makefile() {
   __cp_rf "$temp" "$new" || return 1
   __get_prev "$new" || return 1
   __edit_header "$new" || return 1
+  __clean_generated_file "$new" || return 1
   newcmd="$(command -v "$new" || type -P "$new" || ls -A "$new")"
   chmod -f 755 "$new" || return 1
   if __file_is "completion"; then
@@ -810,17 +856,17 @@ __gen_header() {
     __gen_header
     exit $?
   }
-  if [ "$rerun" != "true" ]; then
+  if ! __is_true "${rerun:-}"; then
     __set_header "$@"
     __vars "$filename"
-    [ "$GEN_SCRIPT_SILENT" = "true" ] || printf_green "New header info for $filename"
+    __is_true "$GEN_SCRIPT_SILENT" || printf_green "New header info for $filename"
     __get_prev "$filename"
     GEN_SCRIPT_DEFREADME="$(__filename $filename 2>/dev/null) --help"
     GEN_SCRIPT_NEWFILE="$filename"
     GEN_SCRIPT_REPLACE_ENV="$(__gen_env_vars "$filename")"
-    [ "$GEN_SCRIPT_SILENT" = "true" ] || [ -n "${desc:-$get_desc}" ] ||
+    __is_true "$GEN_SCRIPT_SILENT" || [ -n "${desc:-$get_desc}" ] ||
       printf_yellow "Description: ${desc:-None provided}"
-    [ "$GEN_SCRIPT_SILENT" = "true" ] || [ -n "${todo:-$get_todo}" ] ||
+    __is_true "$GEN_SCRIPT_SILENT" || [ -n "${todo:-$get_todo}" ] ||
       printf_yellow "TODO: ${todo:-None provided}"
   fi
   if [ -n "$gen_header_prev" ]; then
@@ -829,7 +875,7 @@ __gen_header() {
     printf_blue "Imported header from $(__fullfilename "$filename")"
     printf_newline
     __prev_header
-  elif [ "$gen_header_replace" = "true" ]; then
+  elif __is_true "$gen_header_replace"; then
     __check_header "$filename" || __no_header
     __providefilename "$filename"
     printf_blue "Imported header from $(__fullfilename "$filename")"
@@ -848,11 +894,11 @@ EOF
     printf_newline
     __gen_template_system | sed "s|GEN_SCRIPT_REPLACE_ENV|$GEN_SCRIPT_REPLACE_ENV|g"
   fi
-  if [ "$showFunctions" = "true" ]; then
+  if __is_true "$showFunctions"; then
     __gen_functions "$@"
   fi
   printf_newline
-  [ ${exitCode:-0} -ne 0 ] || [ "$GEN_SCRIPT_SILENT" = "true" ] || printf_blue "Your header is ready for use"
+  [ ${exitCode:-0} -ne 0 ] || __is_true "$GEN_SCRIPT_SILENT" || printf_blue "Your header is ready for use"
   [ -z "$pause" ] || __print_wait "Press any key when done"
   printf_newline
   return ${exitCode:-0}
@@ -1036,7 +1082,7 @@ __gen_opts() {
   local HEADER_OPTSC="--functions,name,prev,replace,keep,pause,system"
   [ "$1" = --force ] && shift 1 && recreate="true" && gen_opts_seen=""
   shift
-  [ -d "$GEN_SCRIPT_OPTSDIR" ] && [ -z "$recreate" ] && gen_opts_seen=yes || __mkd "$GEN_SCRIPT_OPTSDIR"
+  [ -d "$GEN_SCRIPT_OPTSDIR" ] && ! __is_true "$recreate" && gen_opts_seen=yes || __mkd "$GEN_SCRIPT_OPTSDIR"
   if [ -z "$gen_opts_seen" ]; then
     #printf_green "Generating to options file for bash completion in:"
     printf_cyan "$GEN_SCRIPT_OPTSDIR"
@@ -1057,14 +1103,14 @@ __gen_opts() {
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 __git_setup_new_added() {
   [ -d "$GEN_SCRIPT_CWD/.git" ] || return 0
-  [ "$GEN_SCRIPT_GIT_ENABLED" = "yes" ] || return 0
+  __is_true "$GEN_SCRIPT_GIT_ENABLED" || return 0
   local commit_file="${1/$GEN_SCRIPT_CWD\//}"
   git -C "$GEN_SCRIPT_CWD" add -A "$commit_file" >/dev/null && printf_blue "Added $commit_file to git" || return 1
 }
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 __git_setup_new_commit() {
   [ -d "$GEN_SCRIPT_CWD/.git" ] || return 0
-  [ "$GEN_SCRIPT_GIT_ENABLED" = "yes" ] || return 0
+  __is_true "$GEN_SCRIPT_GIT_ENABLED" || return 0
   message="$1" && shift 1
   printf_blue "Committing changes to $GEN_SCRIPT_CWD"
   printf_cyan "Message: $(echo "$message" | head -n1)"
@@ -1290,8 +1336,8 @@ trap '__trap_exit' EXIT
 # Setup notification function
 __notifications() {
   __cmd_exists notifications || return
-  [ "$GEN_SCRIPT_NOTIFY_ENABLED" = "yes" ] || return
-  [ "$SEND_NOTIFICATION" = "no" ] && return
+  __is_true "$GEN_SCRIPT_NOTIFY_ENABLED" || return
+  __is_false "$SEND_NOTIFICATION" && return
   (
     export SCRIPT_OPTS="" _DEBUG=""
     export NOTIFY_GOOD_MESSAGE="${NOTIFY_GOOD_MESSAGE:-$GEN_SCRIPT_GOOD_MESSAGE}"
@@ -1579,7 +1625,7 @@ GEN_SCRIPT_BACKUP_DIR="${GEN_SCRIPT_CONFIG_BACKUP_DIR:-$GEN_SCRIPT_CONFIG_DIR/ba
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 # Actions based on env
 [ -d "$GEN_SCRIPT_BACKUP_DIR" ] || mkdir -p "$GEN_SCRIPT_BACKUP_DIR"
-[ "$GEN_SCRIPT_OVERWRITE" = "Y" ] && GEN_SCRIPT_OVERWRITE="Y" && OPENEDIT="N"
+__is_true "$GEN_SCRIPT_OVERWRITE" && GEN_SCRIPT_OVERWRITE="Y" && OPENEDIT="N"
 if [ "$(__count_files $GEN_SCRIPT_TEMPLATE_DIR "3")" -eq 0 ] && [ "$(__count_files "$CASJAYSDEVDIR/templates/scripts" "2")" -ne 0 ]; then
   __copy_templates
 fi
@@ -1695,7 +1741,7 @@ fi
 filename="${tmpfilename// /_}"
 filename="${filename//$GEN_SCRIPT_CWD\//}"
 [ -f "$destfolder/$filename" ] && __backup_file "$destfolder/$filename"
-if [ -f "$destfolder/$filename" ] && [ "$GEN_SCRIPT_OVERWRITE" != "Y" ]; then
+if [ -f "$destfolder/$filename" ] && ! __is_true "$GEN_SCRIPT_OVERWRITE"; then
   printf_read_question "3" "Should we overwrite this file?" "1" "YN" ""
   if printf_answer_yes "$YN"; then
     printf_read_question "3" "Should i display file before overwrite?" "1" "SHOW" ""
@@ -1704,7 +1750,7 @@ if [ -f "$destfolder/$filename" ] && [ "$GEN_SCRIPT_OVERWRITE" != "Y" ]; then
     printf_exit 1 1 "Refusing to overwrite existing file!"
   fi
 fi
-if [ "$GEN_SCRIPT_MAKEFILE" != "N" ]; then
+if ! __is_false "$GEN_SCRIPT_MAKEFILE"; then
   printf_green "Copying the file ${template//$GEN_SCRIPT_TEMPLATE_DIR\//} to $destfolder/$filename"
   __makefile "${template:?printf_exit "Invalid template"}" "$destfolder/$filename"
   exitCode=$?
@@ -1716,7 +1762,7 @@ else
   printf_red "Not creating the file due to the GEN_SCRIPT_MAKEFILE=no being set"
   false
 fi
-if [ "$GEN_SCRIPT_EDITFILE" != "N" ]; then
+if ! __is_false "$GEN_SCRIPT_EDITFILE"; then
   [ -n "$OPENEDIT" ] || printf_read_question "3" "Should we edit this file?" "1" "EDIT" ""
   printf_answer_yes "$EDIT" && $EDITOR "$destfolder/$filename" || true
 fi

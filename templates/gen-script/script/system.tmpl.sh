@@ -13,5 +13,25 @@ trap 'exitCode=\${exitCode:-\$?};[ -n "\$GEN_SCRIPT_REPLACE_ENV_TEMP_FILE" ] && 
 [ "\$1" = "--debug" ] && set -xo pipefail && export SCRIPT_OPTS="--debug" && export _DEBUG="on"
 [ "\$1" = "--no-color" ] && export SHOW_RAW="true"
 set -eo pipefail
+__is_true() {
+  local value="\${1:-}"
+  value="\${value#"\${value%%[![:space:]]*}"}"
+  value="\${value%"\${value##*[![:space:]]}"}"
+  case "\${value,,}" in
+  1|y|t|yes|true|on|ok|okay|enable|enabled|yep|yup|yeah|ja|aye|si|oui|da|hai|affirmative|accept|allow|grant|agree|approve|confirm|permit|\
+  include|active|sure|totally|always) return 0 ;;
+  *) return 1 ;;
+  esac
+}
+__is_false() {
+  local value="\${1:-}"
+  value="\${value#"\${value%%[![:space:]]*}"}"
+  value="\${value%"\${value##*[![:space:]]}"}"
+  case "\${value,,}" in
+  0|n|f|no|false|off|disable|disabled|nope|nah|nay|nee|nix|nein|non|niet|iie|lie|negative|reject|\
+  block|revoke|deny|disagree|decline|cancel|forbid|exclude|inactive|noway|never|none) return 0 ;;
+  *) return 1 ;;
+  esac
+}
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 EOF

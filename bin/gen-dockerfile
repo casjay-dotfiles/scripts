@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # shellcheck shell=bash
 # - - - - - - - - - - - - - - - - - - - - - - - - -
-##@Version           :  202612241430-git
+##@Version           :  202612281200-git
 # @@Author           :  Jason Hempstead
 # @@Contact          :  git-admin@casjaysdev.pro
 # @@License          :  WTFPL
@@ -21,7 +21,7 @@
 # shellcheck disable=SC1001,SC1003,SC2001,SC2003,SC2016,SC2031,SC2090,SC2115,SC2120,SC2155,SC2199,SC2229,SC2317,SC2329
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 APPNAME="${0##*/}"
-VERSION="202612241430-git"
+VERSION="202612281200-git"
 SCRIPT_EXEC="$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || realpath "${BASH_SOURCE[0]}" 2>/dev/null || printf '%s' "$0")"
 USER="${SUDO_USER:-$USER}"
 RUN_USER="${RUN_USER:-$USER}"
@@ -39,6 +39,51 @@ export CASJAYSDEV_TITLE_PREV="${CASJAYSDEV_TITLE_PREV:-${CASJAYSDEV_TITLE_SET:-$
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 # pipes fail
 set -o pipefail
+# - - - - - - - - - - - - - - - - - - - - - - - - -
+__is_true() {
+  local value="${1:-}"
+  value="${value#"${value%%[![:space:]]*}"}"
+  value="${value%"${value##*[![:space:]]}"}"
+  case "${value,,}" in
+  1|y|t|yes|true|on|ok|okay|enable|enabled|yep|yup|yeah|ja|aye|si|oui|da|hai|affirmative|accept|allow|grant|agree|approve|confirm|permit|\
+  include|active|sure|totally|always) return 0 ;;
+  *) return 1 ;;
+  esac
+}
+__is_false() {
+  local value="${1:-}"
+  value="${value#"${value%%[![:space:]]*}"}"
+  value="${value%"${value##*[![:space:]]}"}"
+  case "${value,,}" in
+  0|n|f|no|false|off|disable|disabled|nope|nah|nay|nee|nix|nein|non|niet|iie|lie|negative|reject|\
+  block|revoke|deny|disagree|decline|cancel|forbid|exclude|inactive|noway|never|none) return 0 ;;
+  *) return 1 ;;
+  esac
+}
+__clean_generated_file() {
+  local generated_file="${1:-}" temp_file=""
+  [ -f "$generated_file" ] && [ ! -L "$generated_file" ] || return 1
+  temp_file="$(mktemp "${generated_file}.tmp.XXXXXX")" || return 1
+  if ! cp -p "$generated_file" "$temp_file"; then
+    rm -- "$temp_file" 2>/dev/null
+    return 1
+  fi
+  if ! awk '
+    { sub(/[ \t]+$/, ""); lines[NR] = $0 }
+    END {
+      last = NR
+      while (last > 0 && lines[last] == "") last--
+      for (line = 1; line <= last; line++) print lines[line]
+    }
+  ' "$generated_file" >"$temp_file"; then
+    rm -- "$temp_file" 2>/dev/null
+    return 1
+  fi
+  if ! mv -- "$temp_file" "$generated_file"; then
+    rm -- "$temp_file" 2>/dev/null
+    return 1
+  fi
+}
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 # Import functions
 if [ -d "$SCRIPT_SRC_DIR/../templates/dockerfiles" ] && [ -d "$SCRIPT_SRC_DIR/../functions" ]; then
@@ -113,7 +158,7 @@ __am_i_online() {
 }
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 # colorization
-if [ -n "${NO_COLOR+x}" ] || [ "$SHOW_RAW" = "true" ]; then
+if [ -n "${NO_COLOR+x}" ] || __is_true "${SHOW_RAW:-}"; then
   NC=""
   RESET=""
   BLACK=""
@@ -183,7 +228,7 @@ __list_options() {
 # create the config file
 __gen_config() {
   local NOTIFY_CLIENT_NAME="$APPNAME"
-  if [ "$INIT_CONFIG" != "TRUE" ]; then
+  if ! __is_true "$INIT_CONFIG"; then
     printf_blue "Generating the config file in"
     printf_cyan "$GEN_DOCKERFILE_CONFIG_DIR/$GEN_DOCKERFILE_CONFIG_FILE"
   fi
@@ -317,7 +362,7 @@ GEN_DOCKERFILE_NOTIFY_CLIENT_URGENCY="${GEN_DOCKERFILE_NOTIFY_CLIENT_URGENCY:-}"
 EOF
   if builtin type -t __gen_config_local | grep -q -- 'function'; then __gen_config_local; fi
   if [ -f "$GEN_DOCKERFILE_CONFIG_DIR/$GEN_DOCKERFILE_CONFIG_FILE" ]; then
-    [ "$INIT_CONFIG" = "TRUE" ] || printf_green "Your config file for $APPNAME has been created"
+    __is_true "$INIT_CONFIG" || printf_green "Your config file for $APPNAME has been created"
     . "$GEN_DOCKERFILE_CONFIG_DIR/$GEN_DOCKERFILE_CONFIG_FILE"
     exitCode=0
   else
@@ -408,7 +453,7 @@ __sudoif() {
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 # Run command as root
 requiresudo() {
-  if [ "$GEN_DOCKERFILE_REQUIRE_SUDO" = "yes" ] && [ -z "$GEN_DOCKERFILE_REQUIRE_SUDO_RUN" ]; then
+  if __is_true "$GEN_DOCKERFILE_REQUIRE_SUDO" && [ -z "$GEN_DOCKERFILE_REQUIRE_SUDO_RUN" ]; then
     export GEN_DOCKERFILE_REQUIRE_SUDO="no"
     export GEN_DOCKERFILE_REQUIRE_SUDO_RUN="true"
     __sudo "$@"
@@ -528,6 +573,7 @@ __render_templates_to_file() {
     [ -f "$template_file" ] || continue
     . "$template_file"
   done >"$output_file"
+  __clean_generated_file "$output_file"
 }
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 # Keep a narrow compatibility bridge for older config/env names while
@@ -662,29 +708,42 @@ __resolve_repo_settings() {
 }
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 __init_git() {
-  gitignore --dir "$GEN_DOCKERFILE_CWD" default --automated &>/dev/null && printf_purple "Created $GEN_DOCKERFILE_CWD/.gitignore"
+  if gitignore --dir "$GEN_DOCKERFILE_CWD" default --automated &>/dev/null; then
+    __clean_generated_file "$GEN_DOCKERFILE_CWD/.gitignore" || return 1
+    printf_purple "Created $GEN_DOCKERFILE_CWD/.gitignore"
+  fi
   # unanchored env/ and tmp/ rules would also hide the image files of the same names
   [ -f "$GEN_DOCKERFILE_CWD/.gitignore" ] && sed -i 's#^env/$#/env/#;s#^tmp/$#/tmp/#' "$GEN_DOCKERFILE_CWD/.gitignore"
-  gen-gitattr --dir "$GEN_DOCKERFILE_CWD" default --automated &>/dev/null && printf_purple "Created $GEN_DOCKERFILE_CWD/.gitattributes"
+  if gen-gitattr --dir "$GEN_DOCKERFILE_CWD" default --automated &>/dev/null; then
+    __clean_generated_file "$GEN_DOCKERFILE_CWD/.gitattributes" || return 1
+    printf_purple "Created $GEN_DOCKERFILE_CWD/.gitattributes"
+  fi
   # Create .dockerignore
-  __dockerignore &>/dev/null && printf_purple "Created $GEN_DOCKERFILE_CWD/.dockerignore"
+  if __dockerignore &>/dev/null; then
+    __clean_generated_file "$GEN_DOCKERFILE_CWD/.dockerignore" || return 1
+    printf_purple "Created $GEN_DOCKERFILE_CWD/.dockerignore"
+  fi
   # create README.md
   if [ ! -f "$GEN_DOCKERFILE_CWD/README.md" ]; then
     if gen-readme --registry "$GEN_DOCKERFILE_SET_ORG" projects docker.md "$GEN_DOCKERFILE_CWD/README.md" &>/dev/null; then
       # an image that exposes no port must not document one
       [ -n "$SERVICE_PORT" ] || sed -i '/^-p 80:80/d;/^ *ports:$/d;/^ *- "\{0,1\}80:80"\{0,1\}$/d' "$GEN_DOCKERFILE_CWD/README.md"
+      __clean_generated_file "$GEN_DOCKERFILE_CWD/README.md" || return 1
       printf_purple "Created $GEN_DOCKERFILE_CWD/README.md"
     fi
   fi
   # create LICENSE.md
-  [ -f "$GEN_DOCKERFILE_CWD/LICENSE.md" ] || { gen-license wtfpl "$GEN_DOCKERFILE_CWD/LICENSE.md" &>/dev/null && printf_purple "Created $GEN_DOCKERFILE_CWD/LICENSE.md"; }
+  if [ ! -f "$GEN_DOCKERFILE_CWD/LICENSE.md" ] && gen-license wtfpl "$GEN_DOCKERFILE_CWD/LICENSE.md" &>/dev/null; then
+    __clean_generated_file "$GEN_DOCKERFILE_CWD/LICENSE.md" || return 1
+    printf_purple "Created $GEN_DOCKERFILE_CWD/LICENSE.md"
+  fi
   printf_green "Using $repo as VCS url"
   if [ -d "$rootfs_dir/usr/local/bin" ] || [ "$GEN_DOCKERFILE_TEMPLATE" = "scratch" ]; then
     printf_blue "All files and Directories have been created"
-    if [ "$GEN_DOCKER_INIT" = "true" ]; then rm -Rf "$file"; fi
-    if [ -f "$file" ] && [ "$GEN_DOCKER_GIT_AUTO_INIT" = "yes" ]; then
+    if __is_true "$GEN_DOCKER_INIT"; then rm -Rf "$file"; fi
+    if [ -f "$file" ] && __is_true "$GEN_DOCKER_GIT_AUTO_INIT"; then
       if [ ! -d "$GEN_DOCKERFILE_CWD/.git" ] && [ ! -f "$GEN_DOCKERFILE_CWD/.nogit" ]; then
-        if [ "$GEN_DOCKER_AUTOMATED" = "true" ]; then
+        if __is_true "$GEN_DOCKER_AUTOMATED"; then
           gitadmin --dir "$GEN_DOCKERFILE_CWD" setup "$repo" --automated
         else
           [ -f "$GEN_DOCKERFILE_CWD/.gitignore" ] || gitignore "$GEN_DOCKERFILE_CWD" default
@@ -707,6 +766,7 @@ __custom_init_files() {
     fi
     . "$custom_init_file" >"$custom_init_dir/$custom_init_name"
     if [ -f "$custom_init_dir/$custom_init_name" ]; then
+      __clean_generated_file "$custom_init_dir/$custom_init_name" || return 1
       chmod -Rf 755 "$custom_init_dir/$custom_init_name"
       chmod -Rf +x "$custom_init_dir/$custom_init_name"
     else
@@ -816,6 +876,7 @@ __write_env_file() {
   [ -n "$env_file" ] || return 1
   dotenv_base_file="$(basename -- "$env_file")"
   . "$GEN_DOCKERFILE_TEMPLATE_DIR/dotenv.template" >"$env_file"
+  __clean_generated_file "$env_file"
 }
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 __update_env_file_in_place() {
@@ -969,7 +1030,7 @@ __docker_file() {
     dotenv_file="$GEN_DOCKERFILE_CWD/.env.scripts"
   fi
   __set_make_file_variables "$@"
-  if [ "$GEN_DOCKER_INIT" != "true" ]; then
+  if ! __is_true "$GEN_DOCKER_INIT"; then
     if [ -f "$GEN_DOCKERFILE_CWD/rootfs/usr/local/etc/docker/functions/entrypoint.sh" ]; then
       GEN_DOCKER_ONLY_DOCKERFILE="true"
       GEN_DOCKER_INIT=""
@@ -981,7 +1042,7 @@ __docker_file() {
       . "$GEN_DOCKERFILE_CWD/.env.scripts.${file_version:-latest}"
 
     fi
-    if [ "$GEN_DOCKERFILE_FORCE" = "yes" ]; then
+    if __is_true "$GEN_DOCKERFILE_FORCE"; then
       GEN_DOCKER_INIT=true
       GEN_DOCKER_ONLY_DOCKERFILE=false
       __rm_rf "$GEN_DOCKERFILE_CWD"/*
@@ -1005,7 +1066,7 @@ __docker_file() {
     file="Dockerfile"
     is_file_versioned="false"
   fi
-  [ -n "$file_version" ] && [ "$is_file_versioned" = "false" ] && file="$file.$file_version" && dotenv_file="$GEN_DOCKERFILE_CWD/.env.scripts.$file_version"
+  [ -n "$file_version" ] && __is_false "$is_file_versioned" && file="$file.$file_version" && dotenv_file="$GEN_DOCKERFILE_CWD/.env.scripts.$file_version"
   GEN_DOCKERFILE_DOCKERFILE_NAME="$(basename -- "$file")"
   # begin
   local tag_name="${GEN_DOCKERFILE_SET_TAGS:-latest} $GEN_DOCKER_USE_DATE_TAG"
@@ -1024,7 +1085,7 @@ __docker_file() {
   [ -n "$GEN_DOCKERFILE_SET_DISTRO_NAME" ] || GEN_DOCKERFILE_SET_DISTRO_NAME="$GEN_DOCKERFILE_PULL_URL"
   [ -f "$dotenv_file" ] && printf_blue "Updating $dotenv_file" || printf_purple "Creating $dotenv_file"
   __write_env_file "$dotenv_file"
-  [ "$GEN_DOCKER_INIT" != "true" ] || [ ! -f "$rootfs_dir/usr/local/bin/entrypoint.sh" ] || return
+  ! __is_true "$GEN_DOCKER_INIT" || [ ! -f "$rootfs_dir/usr/local/bin/entrypoint.sh" ] || return
   . "$dotenv_file" && __set_variables && repo="${GEN_DOCKERFILE_GIT_REPO:-$repo}"
   if [ -f "$rootfs_dir/usr/local/bin/entrypoint.sh" ] && [ -f "$file.$GEN_DOCKERFILE_BACKUP_EXT" ]; then
     printf_cyan "Generating your Dockerfile using template: $GEN_DOCKERFILE_TEMPLATE"
@@ -1038,7 +1099,7 @@ __docker_file() {
       exit 1
     fi
   elif [ "$GEN_DOCKERFILE_TEMPLATE" = "scratch" ]; then
-    if [ "$GEN_DOCKER_INIT" != "true" ]; then
+    if ! __is_true "$GEN_DOCKER_INIT"; then
       if __make_file "$GEN_DOCKERFILE_TEMPLATE" "$file"; then
         __update_env_file_in_place "$dotenv_file" || exit 1
         __update_dockerfile_in_place "$file" || exit 1
@@ -1053,10 +1114,12 @@ __docker_file() {
     printf_blue "Creating $GEN_DOCKERFILE_CWD/.gitea/workflows/$_wf_file"
     [ -d "$GEN_DOCKERFILE_CWD/.gitea/workflows" ] || mkdir -p "$GEN_DOCKERFILE_CWD/.gitea/workflows"
     __create_actions_file >"$GEN_DOCKERFILE_CWD/.gitea/workflows/$_wf_file"
+    __clean_generated_file "$GEN_DOCKERFILE_CWD/.gitea/workflows/$_wf_file" || return 1
     # Create pkmgr script
     printf_blue "Creating $rootfs_dir/usr/local/bin/pkmgr"
     [ -d "$rootfs_dir/usr/local/bin" ] || mkdir -p "$rootfs_dir/usr/local/bin"
     __create_pkmgr_install_script >"$rootfs_dir/usr/local/bin/pkmgr"
+    __clean_generated_file "$rootfs_dir/usr/local/bin/pkmgr" || return 1
     chmod -Rf 755 "$rootfs_dir/usr/local/bin/pkmgr"
     # Run git
     __init_git
@@ -1069,7 +1132,7 @@ __docker_file() {
       __update_dockerfile_in_place "$file" || exit 1
       printf_green "Your Dockerfile for $name has been created in: $(readlink -f "$file")"
       # Create directories
-      if [ "$GEN_DOCKER_ONLY_DOCKERFILE" != "true" ]; then
+      if ! __is_true "$GEN_DOCKER_ONLY_DOCKERFILE"; then
         for create_dir in $make_directories; do
           printf_purple "Creating Directory: ${create_dir//$GEN_DOCKERFILE_CWD\//}"
           mkdir -p "$create_dir"
@@ -1079,6 +1142,7 @@ __docker_file() {
         [ -d "$rootfs_dir/usr/local/etc/docker/functions" ] || mkdir -p "$rootfs_dir/usr/local/etc/docker/functions"
         cp -Rf "$CASJAYSDEVDIR/templates/scripts/functions/docker-entrypoint" "$rootfs_dir/usr/local/etc/docker/functions/entrypoint.sh" &>/dev/null
         if [ -f "$rootfs_dir/usr/local/etc/docker/functions/entrypoint.sh" ]; then
+          __clean_generated_file "$rootfs_dir/usr/local/etc/docker/functions/entrypoint.sh" || return 1
           printf_cyan "Created $rootfs_dir/usr/local/etc/docker/functions/entrypoint.sh"
         fi
         # Create actions file
@@ -1086,10 +1150,12 @@ __docker_file() {
         printf_blue "Creating $GEN_DOCKERFILE_CWD/.gitea/workflows/$_wf_file"
         [ -d "$GEN_DOCKERFILE_CWD/.gitea/workflows" ] || mkdir -p "$GEN_DOCKERFILE_CWD/.gitea/workflows"
         __create_actions_file >"$GEN_DOCKERFILE_CWD/.gitea/workflows/$_wf_file"
+        __clean_generated_file "$GEN_DOCKERFILE_CWD/.gitea/workflows/$_wf_file" || return 1
         # Create pkmgr script
         printf_blue "Creating $rootfs_dir/usr/local/bin/pkmgr"
         [ -d "$rootfs_dir/usr/local/bin" ] || mkdir -p "$rootfs_dir/usr/local/bin"
         __create_pkmgr_install_script >"$rootfs_dir/usr/local/bin/pkmgr"
+        __clean_generated_file "$rootfs_dir/usr/local/bin/pkmgr" || return 1
         chmod -Rf 755 "$rootfs_dir/usr/local/bin/pkmgr"
         # Create entrypoint script
         printf_blue "Creating $rootfs_dir/usr/local/bin/entrypoint.sh"
@@ -1333,7 +1399,7 @@ __set_variables() {
   [ -n "$ENV_USE_TEMPLATE" ] && GEN_DOCKERFILE_TEMPLATE="$ENV_USE_TEMPLATE" || GEN_DOCKERFILE_TEMPLATE="$GEN_DOCKERFILE_DEFAULT_TEMPLATE"
   __normalize_registry_provider "${GEN_DOCKERFILE_SET_REGISTRY_URL:-${GEN_DOCKERFILE_REGISTRY_URL:-docker.io}}"
   __resolve_repo_settings
-  if [ -n "$ENV_REGISTRY_PUSH" ] && [ "$has_explicit_registry_override" != "true" ]; then
+  if [ -n "$ENV_REGISTRY_PUSH" ] && ! __is_true "$has_explicit_registry_override"; then
     push_path="$(__strip_registry_provider "$ENV_REGISTRY_PUSH")"
     env_registry_host="$(__registry_host_from_ref "$ENV_REGISTRY_PUSH" 2>/dev/null || true)"
     [ -n "$env_registry_host" ] && [ -z "$GEN_DOCKERFILE_SET_REGISTRY_URL" ] && __normalize_registry_provider "$env_registry_host"
@@ -1341,7 +1407,7 @@ __set_variables() {
     push_path="${GEN_DOCKERFILE_DEFAULT_IMAGE:-$GEN_DOCKERFILE_RESOLVED_REGISTRY_REPO}"
   fi
   [ -n "$ENV_IMAGE_TAG" ] && GEN_DOCKERFILE_SET_VERSION="$ENV_IMAGE_TAG" || GEN_DOCKERFILE_SET_VERSION="${GEN_DOCKERFILE_DEFAULT_VERSION:-latest}"
-  if [ -n "$ENV_REGISTRY_ORG" ] && [ "$has_explicit_registry_override" != "true" ]; then
+  if [ -n "$ENV_REGISTRY_ORG" ] && ! __is_true "$has_explicit_registry_override"; then
     GEN_DOCKERFILE_SET_ORG="$ENV_REGISTRY_ORG"
   else
     GEN_DOCKERFILE_SET_ORG="${GEN_DOCKERFILE_RESOLVED_ORG:-$GEN_DOCKERFILE_DEFAULT_REGISTRY_ORG}"
@@ -1355,11 +1421,11 @@ __set_variables() {
   [ -z "$GEN_DOCKERFILE_SET_TAGS" ] || GEN_DOCKERFILE_SET_TAGS="$(__trim "${GEN_DOCKERFILE_SET_TAGS//,/ }")"
   [[ "$push_path" == */* ]] || push_path="${GEN_DOCKERFILE_SET_ORG:-$GEN_DOCKERFILE_DEFAULT_REGISTRY_ORG}/$push_path"
   GEN_DOCKERFILE_PUSH_URL="$push_path"
-  if [ "$GEN_DOCKERFILE_REGISTRY_PROVIDER_EXPLICIT" = "true" ] || [ "$GEN_DOCKERFILE_REGISTRY_HOST" != "docker.io" ]; then
+  if __is_true "$GEN_DOCKERFILE_REGISTRY_PROVIDER_EXPLICIT" || [ "$GEN_DOCKERFILE_REGISTRY_HOST" != "docker.io" ]; then
     GEN_DOCKERFILE_PUSH_URL="${GEN_DOCKERFILE_REGISTRY_HOST}/$push_path"
   fi
   # - - - - - - - - - - - - - - - - - - - - - - - - -
-  if [ "$has_explicit_git_override" = "true" ]; then
+  if __is_true "$has_explicit_git_override"; then
     GEN_DOCKERFILE_GIT_REPO="${GEN_DOCKERFILE_RESOLVED_GIT_REPO:-$GEN_DOCKERFILE_GIT_REPO}"
   else
     [ -n "$GEN_DOCKERFILE_GIT_REPO" ] || GEN_DOCKERFILE_GIT_REPO="${GEN_DOCKERFILE_RESOLVED_GIT_REPO:-$GEN_DOCKERFILE_GIT_BASE/$GEN_DOCKERFILE_DEFAULT_GIT_ORG/$(basename -- "$GEN_DOCKERFILE_RESOLVED_GIT_REPO_NAME")}"
@@ -1375,7 +1441,7 @@ __set_variables() {
   GEN_DOCKERFILE_PUSH_URL="$(__lower "$GEN_DOCKERFILE_PUSH_URL")"
   GEN_DOCKERFILE_SET_VERSION="$(__lower "$GEN_DOCKERFILE_SET_VERSION")"
   GEN_DOCKERFILE_PULL_URL="$(__lower "${GEN_DOCKERFILE_SET_DISTRO_NAME:-casjaysdev/$GEN_DOCKERFILE_TEMPLATE}")"
-  if [ "$has_explicit_git_override" = "true" ]; then
+  if __is_true "$has_explicit_git_override"; then
     GEN_DOCKERFILE_GIT_REPO="$(__lower "$GEN_DOCKERFILE_GIT_REPO")"
   else
     GEN_DOCKERFILE_GIT_REPO="$(__lower "${ENV_GIT_REPO_URL:-$GEN_DOCKERFILE_GIT_REPO}")"
@@ -1591,8 +1657,8 @@ trap '__trap_exit' EXIT
 # Setup notification function
 __notifications() {
   __cmd_exists notifications || return
-  [ "$GEN_DOCKERFILE_NOTIFY_ENABLED" = "yes" ] || return
-  [ "$SEND_NOTIFICATION" = "no" ] && return
+  __is_true "$GEN_DOCKERFILE_NOTIFY_ENABLED" || return
+  __is_false "$SEND_NOTIFICATION" && return
   (
     export SCRIPT_OPTS="" _DEBUG=""
     export NOTIFY_GOOD_MESSAGE="${NOTIFY_GOOD_MESSAGE:-$GEN_DOCKERFILE_GOOD_MESSAGE}"
@@ -1928,8 +1994,8 @@ shopt -u nullglob
 GIT_COMMIT="${GIT_COMMIT:-$(git -C "$GEN_DOCKERFILE_CWD" rev-parse HEAD 2>/dev/null || echo 'unknown')}"
 export GIT_COMMIT
 
-if [ "$GEN_DOCKERFILE_UPDATE" = "true" ]; then
-  if [ "${GEN_DOCKERFILE_MIGRATE_ENV_ONLY:-false}" = "true" ]; then
+if __is_true "$GEN_DOCKERFILE_UPDATE"; then
+  if __is_true "${GEN_DOCKERFILE_MIGRATE_ENV_ONLY:-false}"; then
     __migrate_env_script || printf_exit "Failed to migrate .env.scripts files in $GEN_DOCKERFILE_CWD"
   else
     __update_generated_files || printf_exit "No .env.scripts files found to update in $GEN_DOCKERFILE_CWD"
@@ -1992,7 +2058,7 @@ scratch)
 esac
 GEN_DOCKERFILE_TEMPLATE="${GEN_DOCKERFILE_TEMPLATE:-$GEN_DOCKERFILE_DEFAULT_TEMPLATE}"
 GEN_DOCKERFILE_DEFAULT_TEMPLATE="${GEN_DOCKERFILE_TEMPLATE:-$GEN_DOCKERFILE_DEFAULT_TEMPLATE}"
-if [ "$GEN_DOCKER_CREATE_START_SCRIPT" = "true" ]; then
+if __is_true "$GEN_DOCKER_CREATE_START_SCRIPT"; then
   __create_start_script "$1"
 else
   __execute_gen_dockerfile "${@:-Dockerfile}"

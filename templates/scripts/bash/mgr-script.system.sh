@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # shellcheck shell=bash
 # - - - - - - - - - - - - - - - - - - - - - - - - -
-##@Version           :  202608311420-git
+##@Version           :  202612281200-git
 # @@Author           :  GEN_SCRIPT_REPLACE_AUTHOR
 # @@Contact          :  GEN_SCRIPT_REPLACE_EMAIL
 # @@License          :  GEN_SCRIPT_REPLACE_LICENSE
@@ -22,6 +22,27 @@
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 # set pipefail and error exit options
 set -eo pipefail
+# - - - - - - - - - - - - - - - - - - - - - - - - -
+__is_true() {
+  local value="${1:-}"
+  value="${value#"${value%%[![:space:]]*}"}"
+  value="${value%"${value##*[![:space:]]}"}"
+  case "${value,,}" in
+  1|y|t|yes|true|on|ok|okay|enable|enabled|yep|yup|yeah|ja|aye|si|oui|da|hai|affirmative|accept|allow|grant|agree|approve|confirm|permit|\
+  include|active|sure|totally|always) return 0 ;;
+  *) return 1 ;;
+  esac
+}
+__is_false() {
+  local value="${1:-}"
+  value="${value#"${value%%[![:space:]]*}"}"
+  value="${value%"${value##*[![:space:]]}"}"
+  case "${value,,}" in
+  0|n|f|no|false|off|disable|disabled|nope|nah|nay|nee|nix|nein|non|niet|iie|lie|negative|reject|\
+  block|revoke|deny|disagree|decline|cancel|forbid|exclude|inactive|noway|never|none) return 0 ;;
+  *) return 1 ;;
+  esac
+}
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 # Reopen in a terminal
 # - - - - - - - - - - - - - - - - - - - - - - - - -
@@ -63,7 +84,7 @@ done
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 # script variables
 APPNAME="${0##*/}"
-VERSION="202608311420-git"
+VERSION="202612281200-git"
 USER="${SUDO_USER:-$USER}"
 RUN_USER="${RUN_USER:-$USER}"
 USER_HOME="${USER_HOME:-$HOME}"
@@ -225,7 +246,7 @@ __am_i_online() {
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 # script functions
 # __printf_color "text" "$PRINTF_SET_COLOR"
-if [ -n "${NO_COLOR+x}" ] || [ "$SHOW_RAW" = "true" ]; then
+if [ -n "${NO_COLOR+x}" ] || __is_true "${SHOW_RAW:-}"; then
   NC=""
   RESET=""
   BLACK=""
@@ -681,7 +702,7 @@ __sudo() {
 # Run command as root
 __requiresudo() {
   [ "$2" = "install" ] || [ "$2" = "remove" ] || [ "$2" = "cron" ] || [ "$2" = "update" ] || return 0
-  if [ "$GEN_SCRIPT_REPLACE_ENV_REQUIRE_SUDO" = "yes" ] && [ -z "$GEN_SCRIPT_REPLACE_ENV_REQUIRE_SUDO_RUN" ]; then
+  if __is_true "$GEN_SCRIPT_REPLACE_ENV_REQUIRE_SUDO" && [ -z "$GEN_SCRIPT_REPLACE_ENV_REQUIRE_SUDO_RUN" ]; then
     export GEN_SCRIPT_REPLACE_ENV_REQUIRE_SUDO="no"
     export GEN_SCRIPT_REPLACE_ENV_REQUIRE_SUDO_RUN="true"
     __sudo "$@"
@@ -738,8 +759,8 @@ __options_function_yes() {
 # Setup notification function
 __notifications() {
   __cmd_exists notifications || return
-  [ "$GEN_SCRIPT_REPLACE_ENV_SYSTEM_NOTIFY_ENABLED" = "yes" ] || return
-  [ "$SEND_NOTIFICATION" = "no" ] && return
+  __is_true "$GEN_SCRIPT_REPLACE_ENV_SYSTEM_NOTIFY_ENABLED" || return
+  __is_false "$SEND_NOTIFICATION" && return
   (
     export SCRIPT_OPTS="" _DEBUG=""
     export NOTIFY_GOOD_MESSAGE="${NOTIFY_GOOD_MESSAGE:-$GEN_SCRIPT_REPLACE_ENV_GOOD_MESSAGE}"
@@ -753,7 +774,7 @@ __notifications() {
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 __notify_remote() {
   local cmd="${GEN_SCRIPT_REPLACE_ENV_REMOTE_NOTIFY_COMMAND%% *}"
-  if [ "$GEN_SCRIPT_REPLACE_ENV_REMOTE_NOTIFY_ENABLED" = "yes" ]; then
+  if __is_true "$GEN_SCRIPT_REPLACE_ENV_REMOTE_NOTIFY_ENABLED"; then
     if [ -n "$(command -v "$cmd")" ]; then
       eval $GEN_SCRIPT_REPLACE_ENV_REMOTE_NOTIFY_COMMAND "$@"
     fi
@@ -971,7 +992,7 @@ search)
 
 remove)
   shift 1
-  if [ "$INSTALL_ALL" = "true" ]; then
+  if __is_true "$INSTALL_ALL"; then
     LISTARRAY=("$(ls -A "$GEN_SCRIPT_REPLACE_ENV_DIR_SYSTEM" 2>/dev/null)")
   else
     LISTARRAY=("$@")
@@ -994,7 +1015,7 @@ remove)
 
 install)
   shift 1
-  if [ "$INSTALL_ALL" = "true" ] || [ $# -eq 0 ]; then
+  if __is_true "$INSTALL_ALL" || [ $# -eq 0 ]; then
     printf_blue "No packages provide running the updater"
     exit
   else
@@ -1021,7 +1042,7 @@ install)
 
 update)
   shift 1
-  if [ $# -eq 0 ] || [ "$INSTALL_ALL" = "true" ]; then
+  if [ $# -eq 0 ] || __is_true "$INSTALL_ALL"; then
     LISTARRAY=("$(ls -A "$GEN_SCRIPT_REPLACE_ENV_DIR_SYSTEM" 2>/dev/null)")
   else
     LISTARRAY=("$@")
@@ -1059,7 +1080,7 @@ update)
 
 download | clone)
   shift 1
-  if [ $# = 0 ] || [ "$INSTALL_ALL" = "true" ]; then
+  if [ $# = 0 ] || __is_true "$INSTALL_ALL"; then
     LISTARRAY=("$(__api_list)")
   else
     LISTARRAY=("$@")

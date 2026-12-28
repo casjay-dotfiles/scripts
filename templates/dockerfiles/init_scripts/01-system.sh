@@ -22,7 +22,27 @@ cat <<EOF
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 # Set bash options
 set -eo pipefail
-if [ "\$DEBUGGER" = "on" ]; then
+__is_true() {
+  local value="\${1:-}"
+  value="\${value#"\${value%%[![:space:]]*}"}"
+  value="\${value%"\${value##*[![:space:]]}"}"
+  case "\${value,,}" in
+  1|y|t|yes|true|on|ok|okay|enable|enabled|yep|yup|yeah|ja|aye|si|oui|da|hai|affirmative|accept|allow|grant|agree|approve|confirm|permit|\
+  include|active|sure|totally|always) return 0 ;;
+  *) return 1 ;;
+  esac
+}
+__is_false() {
+  local value="\${1:-}"
+  value="\${value#"\${value%%[![:space:]]*}"}"
+  value="\${value%"\${value##*[![:space:]]}"}"
+  case "\${value,,}" in
+  0|n|f|no|false|off|disable|disabled|nope|nah|nay|nee|nix|nein|non|niet|iie|lie|negative|reject|\
+  block|revoke|deny|disagree|decline|cancel|forbid|exclude|inactive|noway|never|none) return 0 ;;
+  *) return 1 ;;
+  esac
+}
+if __is_true "\$DEBUGGER"; then
   echo "Enabling debugging"
   set -x\$DEBUGGER_OPTIONS
 fi

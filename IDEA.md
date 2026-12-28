@@ -99,6 +99,7 @@ containers/     Dockerfiles + docker-compose.yml for distro testing
 - `reqpkgs` — check/install required packages for a script
 - `gen-nginx` — generate nginx vhost configs
 - `latest-iso` — fetch latest distro ISO URLs
+- `translate` — translate through Apertium and LibreTranslate, with opt-in Google Cloud Translation
 
 ### Script header format
 

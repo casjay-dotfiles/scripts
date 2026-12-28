@@ -1,19 +1,19 @@
 #!/usr/bin/env bash
 # shellcheck shell=bash
 # - - - - - - - - - - - - - - - - - - - - - - - - -
-##@Version           :  202608311420-git
+##@Version           :  202612280934-git
 # @@Author           :  Jason Hempstead
 # @@Contact          :  jason@casjaysdev.pro
 # @@License          :  WTFPL
 # @@ReadME           :  translate --help
-# @@Copyright        :  Copyright: (c) 2022 Jason Hempstead, Casjays Developments
+# @@Copyright        :  Copyright: (c) 2026 Jason Hempstead, Casjays Developments
 # @@Created          :  Wednesday, Aug 17, 2022 21:13 EDT
 # @@File             :  translate
-# @@Description      :  Translator powered by google/bing
-# @@Changelog        :  New script
-# @@TODO             :  Better documentation
+# @@Description      :  Translate text between languages using open translation services
+# @@Changelog        :  Added opt-in Google Cloud Translation provider
+# @@TODO             :
 # @@Other            :
-# @@Resource         :  https://github.com/soimort/translate-shell
+# @@Resource         :  https://github.com/apertium/apertium-apy
 # @@Terminal App     :  no
 # @@sudo/root        :  no
 # @@Template         :  bash/system
@@ -21,568 +21,288 @@
 # shellcheck disable=SC1001,SC1003,SC2001,SC2003,SC2016,SC2031,SC2090,SC2115,SC2120,SC2155,SC2199,SC2229,SC2317,SC2329
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 APPNAME="${0##*/}"
-VERSION="202608311420-git"
-USER="${SUDO_USER:-$USER}"
-RUN_USER="${RUN_USER:-$USER}"
-USER_HOME="${USER_HOME:-$HOME}"
-SCRIPT_SRC_DIR="${BASH_SOURCE%/*}"
-TRANSLATE_REQUIRE_SUDO="${TRANSLATE_REQUIRE_SUDO:-no}"
+VERSION="202612280934-git"
 # - - - - - - - - - - - - - - - - - - - - - - - - -
-# Reopen in a terminal
-#if [ ! -t 0 ] && { [ "$1" = --term ] || [ $# = 0 ]; }; then { [ "$1" = --term ] && shift 1 || true; } && TERMINAL_APP="TRUE" myterminal -e "$APPNAME $*" && exit || exit 1; fi
-# - - - - - - - - - - - - - - - - - - - - - - - - -
-# Set script title
-#CASJAYS_DEV_TILE_FORMAT="${USER}@${HOSTNAME}:${PWD/#$HOME/~} - $APPNAME"
-#CASJAYSDEV_TITLE_PREV="${CASJAYSDEV_TITLE_PREV:-${CASJAYSDEV_TITLE_SET:-$APPNAME}}"
-#[ -z "$CASJAYSDEV_TITLE_SET" ] && printf '\033]0;%s\007' "$CASJAYS_DEV_TILE_FORMAT" && CASJAYSDEV_TITLE_SET="$APPNAME"
-export CASJAYSDEV_TITLE_PREV="${CASJAYSDEV_TITLE_PREV:-${CASJAYSDEV_TITLE_SET:-$APPNAME}}" CASJAYSDEV_TITLE_SET
-# - - - - - - - - - - - - - - - - - - - - - - - - -
-# Initial debugging
-[ "$1" = "--debug" ] && set -x && export SCRIPT_OPTS="--debug" && export _DEBUG="on"
-# - - - - - - - - - - - - - - - - - - - - - - - - -
-# Disables colorization
-[ "$1" = "--no-color" ] && export SHOW_RAW="true"
-# - - - - - - - - - - - - - - - - - - - - - - - - -
-# pipes fail
-set -o pipefail
-# - - - - - - - - - - - - - - - - - - - - - - - - -
-# Import functions
-CASJAYSDEVDIR="${CASJAYSDEVDIR:-/usr/local/share/CasjaysDev/scripts}"
-SCRIPTSFUNCTDIR="${CASJAYSDEVDIR:-/usr/local/share/CasjaysDev/scripts}/functions"
-SCRIPTSFUNCTFILE="${SCRIPTSAPPFUNCTFILE:-testing.bash}"
-SCRIPTSFUNCTURL="${SCRIPTSAPPFUNCTURL:-https://github.com/dfmgr/installer/raw/main/functions}"
-# - - - - - - - - - - - - - - - - - - - - - - - - -
-if [ -f "$PWD/$SCRIPTSFUNCTFILE" ]; then
-  . "$PWD/$SCRIPTSFUNCTFILE"
-elif [ -f "$SCRIPTSFUNCTDIR/$SCRIPTSFUNCTFILE" ]; then
-  . "$SCRIPTSFUNCTDIR/$SCRIPTSFUNCTFILE"
-else
-  echo "Can not load the functions file: $SCRIPTSFUNCTDIR/$SCRIPTSFUNCTFILE" 1>&2
-  exit 1
+# Options and defaults
+SOURCE_LANG="${TRANSLATE_FROM:-auto}"
+TARGET_LANG="${TRANSLATE_TO:-en}"
+PROVIDER="${TRANSLATE_PROVIDER:-auto}"
+APERTIUM_URL="${TRANSLATE_APERTIUM_URL:-https://www.apertium.org/apy}"
+LIBRETRANSLATE_URL="${TRANSLATE_LIBRETRANSLATE_URL:-https://libretranslate.com}"
+CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/translate"
+SILENT="false"
+DEBUG="false"
+COLOR_MODE="auto"
+TEXT=""
+# Read only known settings from the optional config; never source shell code.
+if [ -r "$CONFIG_DIR/settings.conf" ]; then
+  while IFS='=' read -r key value; do
+    value="${value%\"}"
+    value="${value#\"}"
+    case "$key" in
+      TRANSLATE_FROM) [ -n "${TRANSLATE_FROM+x}" ] || SOURCE_LANG="$value" ;;
+      TRANSLATE_TO) [ -n "${TRANSLATE_TO+x}" ] || TARGET_LANG="$value" ;;
+      TRANSLATE_PROVIDER) [ -n "${TRANSLATE_PROVIDER+x}" ] || PROVIDER="$value" ;;
+      TRANSLATE_APERTIUM_URL) [ -n "${TRANSLATE_APERTIUM_URL+x}" ] || APERTIUM_URL="$value" ;;
+      TRANSLATE_LIBRETRANSLATE_URL) [ -n "${TRANSLATE_LIBRETRANSLATE_URL+x}" ] || LIBRETRANSLATE_URL="$value" ;;
+    esac
+  done <"$CONFIG_DIR/settings.conf"
 fi
 # - - - - - - - - - - - - - - - - - - - - - - - - -
-# Options are: *_install
-# system user desktopmgr devenvmgr dfmgr dockermgr fontmgr iconmgr pkmgr systemmgr thememgr wallpapermgr
-user_install && __options "$@"
-# - - - - - - - - - - - - - - - - - - - - - - - - -
-# Send all output to /dev/null
-__devnull() {
-  tee &>/dev/null && exitCode=0 || exitCode=1
-  return ${exitCode:-0}
-}
-# - - - - - - - - - - - - - - - - - - - - - - - - -'
-# Send errors to /dev/null
-__devnull2() {
-  [ -n "$1" ] && local cmd="$1" && shift 1 || return 1
-  "$cmd" "$@" 2>/dev/null && exitCode=0 || exitCode=1
-  return ${exitCode:-0}
-}
-# - - - - - - - - - - - - - - - - - - - - - - - - -'
-# See if the executable exists
-__cmd_exists() {
-  local exitCode=0
-  [ -n "$1" ] || return 0
-  for cmd in "$@"; do
-    if builtin command -v "$cmd" &>/dev/null; then
-      exitCode=$((exitCode + 0))
-    else
-      exitCode=$((exitCode + 1))
-    fi
-  done
-  [ $exitCode -eq 0 ] || exitCode=3
-  return ${exitCode:-0}
-}
-# - - - - - - - - - - - - - - - - - - - - - - - - -
-# Check for a valid internet connection
-__am_i_online() {
-  local exitCode=0
-  local fallback_host
-  curl -q -LSsfI --max-time 2 --retry 1 "${1:-https://1.1.1.1}" 2>&1 | grep -qi 'server:.*cloudflare' || exitCode=4
-  # a blocked default address must not report the whole network offline, so try fallback hosts when no url was given
-  if [ "$exitCode" = 4 ] && [ -z "$1" ]; then
-    for fallback_host in 1.0.0.1 8.8.8.8 9.9.9.9; do
-      if curl -q -sk -o /dev/null --connect-timeout 1 --max-time 2 --retry 0 "https://$fallback_host" 2>/dev/null; then
-        exitCode=0
-        break
-      fi
-    done
-  fi
-  return ${exitCode:-0}
-}
-# - - - - - - - - - - - - - - - - - - - - - - - - -
-# colorization
-if [ -n "${NO_COLOR+x}" ] || [ "$SHOW_RAW" = "true" ]; then
-  NC=""
-  RESET=""
-  BLACK=""
-  RED=""
-  GREEN=""
-  YELLOW=""
-  BLUE=""
-  PURPLE=""
-  CYAN=""
-  WHITE=""
-  ORANGE=""
-  LIGHTRED=""
-  BG_GREEN=""
-  BG_RED=""
-  ICON_INFO="[ info ]"
-  ICON_GOOD="[ ok ]"
-  ICON_WARN="[ warn ]"
-  ICON_ERROR="[ error ]"
-  ICON_QUESTION="[ ? ]"
-  printf_column() { tee | grep '^'; }
-  printf_color() { printf '%b' "$1" | tr -d '\t' | sed '/^%b$/d;s,\x1B\[ 0-9;]*[a-zA-Z],,g'; }
-else
-  printf_color() { printf "%b" "$(tput setaf "${2:-7}" 2>/dev/null)" "$1" "$(tput sgr0 2>/dev/null)"; }
-fi
-# - - - - - - - - - - - - - - - - - - - - - - - - -
-# Additional printf_ colors
-__printf_head() { printf_blue "$1"; }
-__printf_opts() { printf_purple "$1"; }
-__printf_line() { printf_cyan "$1"; }
-# - - - - - - - - - - - - - - - - - - - - - - - - -
-# output version
-__version() { printf_cyan "$VERSION"; }
-# - - - - - - - - - - - - - - - - - - - - - - - - -
-# list options
-__list_options() {
-  printf_color "$1: " "$5"
-  echo -ne "$2" | sed 's|:||g;s/'$3'/ '$4'/g' | tr '\n' ' '
-  printf_newline
-}
-# - - - - - - - - - - - - - - - - - - - - - - - - -
-# create the config file
-__gen_config() {
-  local NOTIFY_CLIENT_NAME="$APPNAME"
-  if [ "$INIT_CONFIG" != "TRUE" ]; then
-    printf_blue "Generating the config file in"
-    printf_cyan "$TRANSLATE_CONFIG_DIR/$TRANSLATE_CONFIG_FILE"
-  fi
-  [ -d "$TRANSLATE_CONFIG_DIR" ] || mkdir -p "$TRANSLATE_CONFIG_DIR"
-  [ -d "$TRANSLATE_CONFIG_BACKUP_DIR" ] || mkdir -p "$TRANSLATE_CONFIG_BACKUP_DIR"
-  [ -f "$TRANSLATE_CONFIG_DIR/$TRANSLATE_CONFIG_FILE" ] &&
-    cp -Rf "$TRANSLATE_CONFIG_DIR/$TRANSLATE_CONFIG_FILE" "$TRANSLATE_CONFIG_BACKUP_DIR/$TRANSLATE_CONFIG_FILE.$$"
-  cat <<EOF >"$TRANSLATE_CONFIG_DIR/$TRANSLATE_CONFIG_FILE"
-# Settings for translate
-TRANSLATE_UPDATE_URL="${TRANSLATE_UPDATE_URL:-}"
-TRANSLATE_CLI_DIR="${TRANSLATE_CLI_DIR:-}"
-TRANSLATE_YAD_WIDTH="${TRANSLATE_YAD_WIDTH:-900}"
-TRANSLATE_YAD_HEIGHT="${TRANSLATE_YAD_HEIGHT:-600}"
-# - - - - - - - - - - - - - - - - - - - - - - - - -
-# Color Settings
-TRANSLATE_OUTPUT_COLOR_1="${TRANSLATE_OUTPUT_COLOR_1:-}"
-TRANSLATE_OUTPUT_COLOR_2="${TRANSLATE_OUTPUT_COLOR_2:-}"
-TRANSLATE_OUTPUT_COLOR_GOOD="${TRANSLATE_OUTPUT_COLOR_GOOD:-}"
-TRANSLATE_OUTPUT_COLOR_ERROR="${TRANSLATE_OUTPUT_COLOR_ERROR:-}"
-# - - - - - - - - - - - - - - - - - - - - - - - - -
-# Notification Settings
-TRANSLATE_NOTIFY_ENABLED="${TRANSLATE_NOTIFY_ENABLED:-}"
-TRANSLATE_GOOD_NAME="${TRANSLATE_GOOD_NAME:-}"
-TRANSLATE_ERROR_NAME="${TRANSLATE_ERROR_NAME:-}"
-TRANSLATE_GOOD_MESSAGE="${TRANSLATE_GOOD_MESSAGE:-}"
-TRANSLATE_ERROR_MESSAGE="${TRANSLATE_ERROR_MESSAGE:-}"
-TRANSLATE_NOTIFY_CLIENT_NAME="${TRANSLATE_NOTIFY_CLIENT_NAME:-}"
-TRANSLATE_NOTIFY_CLIENT_ICON="${TRANSLATE_NOTIFY_CLIENT_ICON:-}"
-TRANSLATE_NOTIFY_CLIENT_URGENCY="${TRANSLATE_NOTIFY_CLIENT_URGENCY:-}"
-
-EOF
-  if builtin type -t __gen_config_local | grep -q 'function'; then __gen_config_local; fi
-  if [ -f "$TRANSLATE_CONFIG_DIR/$TRANSLATE_CONFIG_FILE" ]; then
-    [ "$INIT_CONFIG" = "TRUE" ] || printf_green "Your config file for $APPNAME has been created"
-    . "$TRANSLATE_CONFIG_DIR/$TRANSLATE_CONFIG_FILE"
-    exitCode=0
+# Output helpers
+if [ -n "${NO_COLOR+x}" ]; then COLOR_MODE="no"; fi
+printf_color() {
+  local text="$1" color="${2:-7}"
+  if [ "$COLOR_MODE" = "yes" ] || { [ "$COLOR_MODE" = "auto" ] && [ -t 1 ]; }; then
+    printf '\033[%sm%b\033[0m' "$((color + 30))" "$text"
   else
-    printf_red "Failed to create the config file"
-    exitCode=1
+    printf '%b' "$text"
   fi
-  return ${exitCode:-0}
 }
+printf_newline() { [ -n "$1" ] && printf '%b\n' "${*:-}" || printf '\n'; }
+printf_green() { printf_color "$1\n" 2; }
+printf_red() { printf_color "$1\n" 1 >&2; }
+printf_purple() { printf_color "$1\n" 5; }
+printf_yellow() { printf_color "$1\n" 3; }
+printf_blue() { printf_color "$1\n" 4; }
+printf_cyan() { printf_color "$1\n" 6; }
+if [ "$COLOR_MODE" = no ]; then
+  printf_column() { tee | grep -- '^'; }
+else
+  printf_column() { column -t 2>/dev/null; }
+fi
+printf_exit() { local code="$1"; shift; printf_red "$*"; exit "$code"; }
+printf_return() { local code="$1"; shift; printf_red "$*"; return "$code"; }
 # - - - - - - - - - - - - - - - - - - - - - - - - -
-# Help function - Align to 50
+# Print help
 __help() {
-  __printf_head "- - - - - - - - - - - - - - - - - - - - - - - - -"
-  __printf_opts "translate:  Translator powered by google/bing - $VERSION"
-  __printf_head "- - - - - - - - - - - - - - - - - - - - - - - - -"
-  __printf_line "Usage: translate [options] [commands] [string]"
-  __printf_line "[words]                                - Translate"
-  __printf_line "-h                                     - Shows the help for translate.bash"
-  __printf_head "- - - - - - - - - - - - - - - - - - - - - - - - -"
-  __printf_opts "Other Options"
-  __printf_head "- - - - - - - - - - - - - - - - - - - - - - - - -"
-  __printf_line "--help                                 - Shows this message"
-  __printf_line "--config                               - Generate user config file"
-  __printf_line "--version                              - Show script version"
-  __printf_line "--options                              - Shows all available options"
-  __printf_line "--debug                                - Enables script debugging"
-  __printf_line "--no-color                             - Disable ANSI color output"
-  __printf_head "- - - - - - - - - - - - - - - - - - - - - - - - -"
-}
-# - - - - - - - - - - - - - - - - - - - - - - - - -
-# check if arg is a builtin option
-__is_an_option() { if [[ "$ARRAY" == *"${1:-^}"* ]]; then return 1; else return 0; fi; }
-# - - - - - - - - - - - - - - - - - - - - - - - - -
-# Is current user root
-__user_is_root() {
-  { [ $(id -u) -eq 0 ] || [ $EUID -eq 0 ] || [ "$WHOAMI" = "root" ]; } && return 0 || return 1
-}
-# - - - - - - - - - - - - - - - - - - - - - - - - -
-# Is current user not root
-__user_is_not_root() {
-  if { [ $(id -u) -eq 0 ] || [ $EUID -eq 0 ] || [ "$WHOAMI" = "root" ]; }; then return 1; else return 0; fi
-}
-# - - - - - - - - - - - - - - - - - - - - - - - - -
-# Check if user is a member of sudo
-__sudo_group() {
-  grep -sh "${1:-$USER}" "/etc/group" | grep -Eq 'wheel|adm|sudo' || return 1
-}
-# - - - - - - - - - - - - - - - - - - - - - - - - -
-# # Get sudo password
-__sudoask() {
-  ask_for_password sudo true && return 0 || return 1
-}
-# - - - - - - - - - - - - - - - - - - - - - - - - -
-# Run sudo
-__sudorun() {
-  __sudoif && __cmd_exists sudo && sudo -HE "$@" || { __sudoif && eval "$@"; }
-  return $?
-}
-# - - - - - - - - - - - - - - - - - - - - - - - - -
-# Test if user has access to sudo
-__can_i_sudo() {
-  (sudo -vn && sudo -ln) 2>&1 | grep -vq 'may not' >/dev/null && return 0
-  __sudo_group "${1:-$USER}" || __sudoif || __sudo true &>/dev/null || return 1
-}
-# - - - - - - - - - - - - - - - - - - - - - - - - -
-# User can run sudo
-__sudoif() {
-  __user_is_root && return 0
-  __can_i_sudo "${RUN_USER:-$USER}" && return 0
-  __user_is_not_root && __sudoask && return 0 || return 1
-}
-# - - - - - - - - - - - - - - - - - - - - - - - - -
-# Run command as root
-requiresudo() {
-  if [ "$TRANSLATE_REQUIRE_SUDO" = "yes" ] && [ -z "$TRANSLATE_REQUIRE_SUDO_RUN" ]; then
-    export TRANSLATE_REQUIRE_SUDO="no"
-    export TRANSLATE_REQUIRE_SUDO_RUN="true"
-    __sudo "$@"
-    exit $?
-  else
-    return 0
-  fi
-}
-# - - - - - - - - - - - - - - - - - - - - - - - - -
-# Execute sudo
-__sudo() {
-  CMD="${1:-echo}" && shift 1
-  CMD_ARGS="${*:--e "${RUN_USER:-$USER}"}"
-  SUDO="$(builtin command -v sudo 2>/dev/null || echo 'eval')"
-  [ "${SUDO##*/}" = "sudo" ] && OPTS="--preserve-env=PATH -HE"
-  if __sudoif; then
-    export PATH="$PATH"
-    $SUDO ${OPTS:-} $CMD $CMD_ARGS && true || false
-    exitCode=$?
-  else
-    printf '%s\n' "This requires root to run"
-    exitCode=1
-  fi
-  return ${exitCode:-1}
-}
-# End of sudo functions
-# - - - - - - - - - - - - - - - - - - - - - - - - -
-__trap_exit() {
-  exitCode=${exitCode:-0}
-  [ -f "$TRANSLATE_TEMP_FILE" ] && rm -Rf "$TRANSLATE_TEMP_FILE" &>/dev/null
-  #unset CASJAYSDEV_TITLE_SET && printf '\033]2│;%s\033\\' "${USER}@${HOSTNAME}:${PWD/#$HOME/~} - ${CASJAYSDEV_TITLE_PREV:-$SHELL}"
-  if builtin type -t __trap_exit_local | grep -q 'function'; then __trap_exit_local; fi
-  return $exitCode
-}
-# - - - - - - - - - - - - - - - - - - - - - - - - -
-# User defined functions
-__remove_formatting() {
-  sed -r "s/\x1b\[([0-9]{1,2}(;[0-9]{1,2})*)?m//g"
-}
-# - - - - - - - - - - - - - - - - - - - - - - - - -
-__yad__text() {
-  set -o pipefail
-  local title="$1"
-  local color="${2:-$TRANSLATE_OUTPUT_COLOR_1}"
-  local TRANSLATE_YAD_WIDTH="${TRANSLATE_YAD_WIDTH:-900}"
-  local TRANSLATE_YAD_HEIGHT="${TRANSLATE_YAD_HEIGHT:-600}"
-  if __cmd_exists yad && [ -n "$DISPLAY" ] && [ -z "$SSH_CONNECTION" ]; then
-    cat - | yad --text-info --wrap --center --title="$title" --width=${TRANSLATE_YAD_WIDTH:-500} --height=${TRANSLATE_YAD_HEIGHT:-400} 2>/dev/null &
-    return $?
-  elif __cmd_exists yad && [ -n "$DISPLAY" ] && [ -z "$SSH_CONNECTION" ]; then
-    cat - | zenity --text-info --title="$title" --width=${TRANSLATE_YAD_WIDTH:-500} --height=${TRANSLATE_YAD_HEIGHT:-400} 2>/dev/null &
-    return $?
-  else
-    cat - | printf_readline "$color"
-    return $?
-  fi
-}
-# - - - - - - - - - - - - - - - - - - - - - - - - -
-__update() {
-  curl -q -LSsf "$TRANSLATE_UPDATE_URL" -o "$TRANSLATE_CLI_DIR/translate.bash" 2>/dev/null
-  if [ -f "$TRANSLATE_CLI_DIR/translate.bash" ]; then
-    chmod -Rf 755 "$TRANSLATE_CLI_DIR/translate.bash"
-    return 0
-  else
-    printf_exit "Failed to update $TRANSLATE_CLI_DIR/translate.bash"
-  fi
-}
-# - - - - - - - - - - - - - - - - - - - - - - - - -
-__execute_translate() {
-  [ -f "$TRANSLATE_CLI_DIR/translate.bash" ] || __update || return 1
-  res="$(eval "$TRANSLATE_CLI_DIR/translate.bash" "$SETARGS" | __remove_formatting)"
-  if [ -n "$res" ]; then
-    printf '%b\n' "$res" | __yad__text "Translator" "$TRANSLATE_OUTPUT_COLOR_2"
-    return $?
-  else
-    printf_exit "Something went wrong"
-  fi
-}
-# - - - - - - - - - - - - - - - - - - - - - - - - -
-# User defined variables/import external variables
+  cat <<'HELP'
+Usage: translate [OPTIONS] [TEXT...]
+Translate using Apertium and LibreTranslate, or Google Cloud Translation.
+Text may also be read from stdin when no text argument is supplied.
 
-# - - - - - - - - - - - - - - - - - - - - - - - - -
-# Application Folders
-TRANSLATE_CONFIG_FILE="${TRANSLATE_CONFIG_FILE:-settings.conf}"
-TRANSLATE_CONFIG_DIR="${TRANSLATE_CONFIG_DIR:-$HOME/.config/myscripts/translate}"
-TRANSLATE_CONFIG_BACKUP_DIR="${TRANSLATE_CONFIG_BACKUP_DIR:-$HOME/.local/share/myscripts/translate/backups}"
-TRANSLATE_LOG_DIR="${TRANSLATE_LOG_DIR:-$HOME/.local/log/translate}"
-TRANSLATE_TEMP_DIR="${TRANSLATE_TEMP_DIR:-$HOME/.local/tmp/system_scripts/translate}"
-TRANSLATE_CACHE_DIR="${TRANSLATE_CACHE_DIR:-$HOME/.cache/translate}"
-# - - - - - - - - - - - - - - - - - - - - - - - - -
-# Color Settings
-TRANSLATE_OUTPUT_COLOR_1="${TRANSLATE_OUTPUT_COLOR_1:-33}"
-TRANSLATE_OUTPUT_COLOR_2="${TRANSLATE_OUTPUT_COLOR_2:-5}"
-TRANSLATE_OUTPUT_COLOR_GOOD="${TRANSLATE_OUTPUT_COLOR_GOOD:-2}"
-TRANSLATE_OUTPUT_COLOR_ERROR="${TRANSLATE_OUTPUT_COLOR_ERROR:-1}"
-# - - - - - - - - - - - - - - - - - - - - - - - - -
-# Notification Settings
-TRANSLATE_NOTIFY_ENABLED="${TRANSLATE_NOTIFY_ENABLED:-yes}"
-TRANSLATE_GOOD_NAME="${TRANSLATE_GOOD_NAME:-Great:}"
-TRANSLATE_ERROR_NAME="${TRANSLATE_ERROR_NAME:-Error:}"
-TRANSLATE_GOOD_MESSAGE="${TRANSLATE_GOOD_MESSAGE:-No errors reported}"
-TRANSLATE_ERROR_MESSAGE="${TRANSLATE_ERROR_MESSAGE:-Errors were reported}"
-TRANSLATE_NOTIFY_CLIENT_NAME="${TRANSLATE_NOTIFY_CLIENT_NAME:-$APPNAME}"
-TRANSLATE_NOTIFY_CLIENT_ICON="${TRANSLATE_NOTIFY_CLIENT_ICON:-notification-new}"
-TRANSLATE_NOTIFY_CLIENT_URGENCY="${TRANSLATE_NOTIFY_CLIENT_URGENCY:-normal}"
-# - - - - - - - - - - - - - - - - - - - - - - - - -
-# Additional Variables
-TRANSLATE_UPDATE_URL="${TRANSLATE_UPDATE_URL:-https://git.io/trans}"
-TRANSLATE_CLI_DIR="${TRANSLATE_CLI_DIR:-$HOME/.local/share/CasjaysDev/sources}"
-TRANSLATE_YAD_WIDTH="${TRANSLATE_YAD_WIDTH:-900}"
-TRANSLATE_YAD_HEIGHT="${TRANSLATE_YAD_HEIGHT:-600}"
-# - - - - - - - - - - - - - - - - - - - - - - - - -
-# Generate config files
-[ -f "$TRANSLATE_CONFIG_DIR/$TRANSLATE_CONFIG_FILE" ] || [ "$*" = "--config" ] || INIT_CONFIG="${INIT_CONFIG:-TRUE}" __gen_config ${SETARGS:-$@}
-# - - - - - - - - - - - - - - - - - - - - - - - - -
-# Import config
-[ -f "$TRANSLATE_CONFIG_DIR/$TRANSLATE_CONFIG_FILE" ] && . "$TRANSLATE_CONFIG_DIR/$TRANSLATE_CONFIG_FILE"
-# - - - - - - - - - - - - - - - - - - - - - - - - -
-# Ensure Directories exist
-[ -d "$TRANSLATE_LOG_DIR" ] || mkdir -p "$TRANSLATE_LOG_DIR" |& __devnull
-[ -d "$TRANSLATE_TEMP_DIR" ] || mkdir -p "$TRANSLATE_TEMP_DIR" |& __devnull
-[ -d "$TRANSLATE_CACHE_DIR" ] || mkdir -p "$TRANSLATE_CACHE_DIR" |& __devnull
-# - - - - - - - - - - - - - - - - - - - - - - - - -
-TRANSLATE_TEMP_FILE="${TRANSLATE_TEMP_FILE:-$(mktemp $TRANSLATE_TEMP_DIR/XXXXXX 2>/dev/null)}"
-# - - - - - - - - - - - - - - - - - - - - - - - - -
-# Setup trap to remove temp file
-trap '__trap_exit' EXIT
-# - - - - - - - - - - - - - - - - - - - - - - - - -
-# Setup notification function
-__notifications() {
-  __cmd_exists notifications || return
-  [ "$TRANSLATE_NOTIFY_ENABLED" = "yes" ] || return
-  [ "$SEND_NOTIFICATION" = "no" ] && return
-  (
-    export SCRIPT_OPTS="" _DEBUG=""
-    export NOTIFY_GOOD_MESSAGE="${NOTIFY_GOOD_MESSAGE:-$TRANSLATE_GOOD_MESSAGE}"
-    export NOTIFY_ERROR_MESSAGE="${NOTIFY_ERROR_MESSAGE:-$TRANSLATE_ERROR_MESSAGE}"
-    export NOTIFY_CLIENT_ICON="${NOTIFY_CLIENT_ICON:-$TRANSLATE_NOTIFY_CLIENT_ICON}"
-    export NOTIFY_CLIENT_NAME="${NOTIFY_CLIENT_NAME:-$TRANSLATE_NOTIFY_CLIENT_NAME}"
-    export NOTIFY_CLIENT_URGENCY="${NOTIFY_CLIENT_URGENCY:-$TRANSLATE_NOTIFY_CLIENT_URGENCY}"
-    notifications "$@"
-  ) |& __devnull &
+Options:
+  -f, --from LANG       Source language (default: auto)
+  -t, --to LANG         Target language (default: en)
+  -p, --provider NAME   auto, apertium, libretranslate, or google (default: auto)
+      --api-url URL     LibreTranslate base URL (default: https://libretranslate.com)
+      --config          Write a starter config file
+      --color MODE      auto, yes, or no
+      --silent          Suppress status messages
+      --debug           Show provider failure details
+      --options         List available options
+      --completions  Print Bash completion code
+  -h, --help            Show this help
+  -v, --version         Show version
+
+LibreTranslate credentials are read from TRANSLATE_LIBRETRANSLATE_API_KEY
+(or LIBRETRANSLATE_API_KEY). Set TRANSLATE_LIBRETRANSLATE_URL for a
+self-hosted instance. Apertium is tried first in auto mode; LibreTranslate
+is used when configured and Apertium cannot translate the requested pair.
+Google is opt-in only: select --provider google and set
+TRANSLATE_GOOGLE_API_KEY (or GOOGLE_TRANSLATE_API_KEY). Google Cloud billing
+may apply to API use.
+
+Examples:
+  translate -f en -t es 'Hello, world!'
+  printf 'Bonjour' | translate --from fr --to en
+  TRANSLATE_GOOGLE_API_KEY=... translate --provider google -t ja 'Good morning'
+  TRANSLATE_LIBRETRANSLATE_API_KEY=... translate -t ja 'Good morning'
+HELP
+}
+__version() { printf '%s\n' "$VERSION"; }
+__options() {
+  printf '%s\n' '--from --to --provider --api-url --config --color --silent --debug --options --help --version'
 }
 # - - - - - - - - - - - - - - - - - - - - - - - - -
-# Set custom actions
-
-# - - - - - - - - - - - - - - - - - - - - - - - - -
-# Argument/Option settings
-SETARGS=("$@")
-# - - - - - - - - - - - - - - - - - - - - - - - - -
-SHORTOPTS="h"
-SHORTOPTS+=""
-# - - - - - - - - - - - - - - - - - - - - - - - - -
-LONGOPTS="completions:,config,debug,dir:,help,options,no-color,version,silent"
-LONGOPTS+=",update"
-# - - - - - - - - - - - - - - - - - - - - - - - - -
-ARRAY=""
-ARRAY+=""
-# - - - - - - - - - - - - - - - - - - - - - - - - -
-LIST=""
-LIST+=""
-# - - - - - - - - - - - - - - - - - - - - - - - - -
-# Setup application options
-setopts=$(getopt -o "$SHORTOPTS" --long "$LONGOPTS" -n "$APPNAME" -- "$@" 2>/dev/null)
-eval set -- "${setopts[@]}" 2>/dev/null
-while :; do
-  case "$1" in
-  --no-color)
-    shift 1
-    export SHOW_RAW="true"
-    NC=""
-    RESET=""
-    BLACK=""
-    RED=""
-    GREEN=""
-    YELLOW=""
-    BLUE=""
-    PURPLE=""
-    CYAN=""
-    WHITE=""
-    ORANGE=""
-    LIGHTRED=""
-    BG_GREEN=""
-    BG_RED=""
-    ICON_INFO="[ info ]"
-    ICON_GOOD="[ ok ]"
-    ICON_WARN="[ warn ]"
-    ICON_ERROR="[ error ]"
-    ICON_QUESTION="[ ? ]"
-    printf_column() { tee | grep '^'; }
-    printf_color() { printf '%b' "$1" | tr -d '\t' | sed '/^%b$/d;s,\x1B\[ 0-9;]*[a-zA-Z],,g'; }
-    ;;
-  --debug)
-    shift 1
-    set -xo pipefail
-    export SCRIPT_OPTS="--debug"
-    export _DEBUG="on"
-    __devnull() { tee || return 1; }
-    __devnull2() { "$@" |& tee -p || return 1; }
-    ;;
-  --completions)
-    if [ "$2" = "short" ]; then
-      printf '%s\n' "-$SHORTOPTS" | sed 's|"||g;s|:||g;s|,|,-|g' | tr ',' '\n'
-    elif [ "$2" = "long" ]; then
-      printf '%s\n' "--$LONGOPTS" | sed 's|"||g;s|:||g;s|,|,--|g' | tr ',' '\n'
-    elif [ "$2" = "array" ]; then
-      printf '%s\n' "$ARRAY" | sed 's|"||g;s|:||g' | tr ',' '\n'
-    elif [ "$2" = "list" ]; then
-      printf '%s\n' "$LIST" | sed 's|"||g;s|:||g' | tr ',' '\n'
-    else
-      exit 1
-    fi
-    shift 2
-    exit $?
-    ;;
-  --options)
-    shift 1
-    printf_blue "Current options for ${PROG:-$APPNAME}"
-    [ -z "$SHORTOPTS" ] || __list_options "Short Options" "-${SHORTOPTS}" ',' '-' 4
-    [ -z "$LONGOPTS" ] || __list_options "Long Options" "--${LONGOPTS}" ',' '--' 4
-    [ -z "$ARRAY" ] || __list_options "Base Options" "${ARRAY}" ',' '' 4
-    [ -z "$LIST" ] || __list_options "LIST Options" "${LIST}" ',' '' 4
-    exit $?
-    ;;
-  --version)
-    shift 1
-    __version
-    exit $?
-    ;;
-  --help)
-    shift 1
-    __help
-    exit $?
-    ;;
-  --config)
-    shift 1
-    __gen_config
-    exit $?
-    ;;
-  --silent)
-    shift 1
-    TRANSLATE_SILENT="true"
-    ;;
-  --dir)
-    CWD_IS_SET="TRUE"
-    TRANSLATE_CWD="$2"
-    #[ -d "$TRANSLATE_CWD" ] || mkdir -p "$TRANSLATE_CWD" |& __devnull
-    shift 2
-    ;;
-  --update)
-    shift 1
-    __update && printf_blue "translate bin has been updated"
-    exit $?
-    ;;
-  -h)
-    shift 1
-    __execute_translate --help
-    ;;
-  --)
-    shift 1
-    break
-    ;;
+# Normalize common ISO-639-3 names to the ISO-639-1 codes used by providers
+__normalize_language() {
+  local lang="${1,,}"
+  lang="${lang%%_*}"
+  lang="${lang%%-*}"
+  case "$lang" in
+    auto|eng) lang="${lang/eng/en}" ;;
+    spa) lang=es ;;
+    fra|fre) lang=fr ;;
+    deu|ger) lang=de ;;
+    por) lang=pt ;;
+    ita) lang=it ;;
+    nld|dut) lang="nl" ;;
+    rus) lang=ru ;;
+    jpn) lang=ja ;;
+    zho|chi) lang=zh ;;
+    ara) lang="ar" ;;
+    hin) lang=hi ;;
+    kor) lang=ko ;;
+    tur) lang="tr" ;;
+    ukr) lang=uk ;;
+    swe) lang=sv ;;
+    pol) lang=pl ;;
   esac
-done
+  printf '%s' "$lang"
+}
 # - - - - - - - - - - - - - - - - - - - - - - - - -
-# Get directory from args
-# set -- "$@"
-# for arg in "$@"; do
-# if [ -d "$arg" ]; then
-# TRANSLATE_CWD="$arg" && shift 1 && SET_NEW_ARGS=("$@") && break
-# elif [ -f "$arg" ]; then
-# TRANSLATE_CWD="$(dirname "$arg" 2>/dev/null)" && shift 1 && SET_NEW_ARGS=("$@") && break
-# else
-# SET_NEW_ARGS+=("$arg")
-# fi
-# done
-# set -- "${SET_NEW_ARGS[@]}"
+# Report provider errors only in debug mode
+__provider_error() {
+  if [ "$DEBUG" = "true" ]; then printf_yellow "$1" >&2; fi
+}
 # - - - - - - - - - - - - - - - - - - - - - - - - -
-# Set directory to first argument
-# [ -d "$1" ] && __is_an_option "$1" && TRANSLATE_CWD="$1" && shift 1 || TRANSLATE_CWD="${TRANSLATE_CWD:-$PWD}"
-TRANSLATE_CWD="$(realpath "${TRANSLATE_CWD:-$PWD}" 2>/dev/null)"
-# if [ -d "$TRANSLATE_CWD" ] && cd "$TRANSLATE_CWD"; then
-# if [ "$TRANSLATE_SILENT" != "true" ] && [ "$CWD_SILENCE" != "true" ]; then
-# printf_cyan "Setting working dir to $TRANSLATE_CWD"
-# fi
-# else
-# printf_exit "💔 $TRANSLATE_CWD does not exist 💔"
-# fi
-export TRANSLATE_CWD
+# Translate using Apertium APy; response text is returned in REPLY
+__translate_apertium() {
+  local source="$1" target="$2" text="$3" response url="$APERTIUM_URL/translate"
+  if [ "$source" = auto ]; then
+    response="$(curl -q -fsS --connect-timeout 5 --max-time 20 --get --data-urlencode "q=$text" "$APERTIUM_URL/identifyLang" 2>/dev/null)" || return 1
+    source="$(jq -er 'max_by(.confidence).language' <<<"$response" 2>/dev/null)" || return 1
+    source="$(__normalize_language "$source")"
+    [ -n "$source" ] || return 1
+  fi
+  response="$(curl -q -fsS --connect-timeout 5 --max-time 30 --get \
+    --data-urlencode "langpair=$source|$target" --data-urlencode "q=$text" "$url" 2>/dev/null)" || return 1
+  REPLY="$(jq -er '.responseData.translatedText | select(type == "string" and length > 0)' <<<"$response" 2>/dev/null)" || return 1
+  return 0
+}
 # - - - - - - - - - - - - - - - - - - - - - - - - -
-# Set actions based on variables
-
+# Translate using LibreTranslate; credentials stay in the request body
+__translate_libretranslate() {
+  local source="$1" target="$2" text="$3" key="${TRANSLATE_LIBRETRANSLATE_API_KEY:-${LIBRETRANSLATE_API_KEY:-}}" payload response
+  if [ "$LIBRETRANSLATE_URL" = "https://libretranslate.com" ] && [ -z "$key" ]; then
+    __provider_error 'LibreTranslate public service requires an API key; skipping fallback.'
+    return 1
+  fi
+  payload="$(jq -cn --arg q "$text" --arg source "$source" --arg target "$target" --arg api_key "$key" \
+    '{q:$q,source:$source,target:$target,format:"text",api_key:$api_key}')" || return 1
+  response="$(printf '%s' "$payload" | curl -q -fsS --connect-timeout 5 --max-time 30 \
+    -H 'Content-Type: application/json' --data-binary @- "${LIBRETRANSLATE_URL%/}/translate" 2>/dev/null)" || return 1
+  REPLY="$(jq -er '.translatedText | select(type == "string" and length > 0)' <<<"$response" 2>/dev/null)" || return 1
+  return 0
+}
 # - - - - - - - - - - - - - - - - - - - - - - - - -
-# Check for required applications/Network check
-#requiresudo "$0" "$@" || exit 2     # exit 2 if errors
-#cmd_exists --error --ask bash || exit 3 # exit 3 if not found
-#am_i_online --error || exit 4           # exit 4 if no internet
+# Translate with Google Cloud Translation; keep the API key in curl config stdin.
+__translate_google() {
+  local source="$1" target="$2" text="$3" key="${TRANSLATE_GOOGLE_API_KEY:-${GOOGLE_TRANSLATE_API_KEY:-}}" payload response
+  if [ -z "$key" ]; then
+    __provider_error 'Google requires TRANSLATE_GOOGLE_API_KEY or GOOGLE_TRANSLATE_API_KEY.'
+    return 1
+  fi
+  if [[ ! "$key" =~ ^[A-Za-z0-9_-]+$ ]]; then
+    __provider_error 'Google API key contains unsupported characters.'
+    return 1
+  fi
+  if [ "$source" = auto ]; then
+    payload="$(jq -cn --arg q "$text" --arg target "$target" '{q:$q,target:$target,format:"text"}')" || return 1
+  else
+    payload="$(jq -cn --arg q "$text" --arg source "$source" --arg target "$target" \
+      '{q:$q,source:$source,target:$target,format:"text"}')" || return 1
+  fi
+  response="$(printf 'header = \"x-goog-api-key: %s\"\n' "$key" | \
+    curl -q --config - -fsS --connect-timeout 5 --max-time 30 \
+      -H 'Content-Type: application/json' --data-binary "$payload" \
+      'https://translation.googleapis.com/language/translate/v2' 2>/dev/null)" || return 1
+  REPLY="$(jq -er '.data.translations[0].translatedText | select(type == "string" and length > 0)' \
+    <<<"$response" 2>/dev/null)" || return 1
+  return 0
+}
 # - - - - - - - - - - - - - - - - - - - - - - - - -
-# APP Variables overrides
-
+# Choose the first provider that can translate the requested pair
+__translate() {
+  local source="$1" target="$2" text="$3"
+  REPLY=""
+  if [ "$source" != auto ] && [ "$source" = "$target" ]; then REPLY="$text"; return 0; fi
+  if [ "$PROVIDER" = auto ] || [ "$PROVIDER" = apertium ]; then
+    if __translate_apertium "$source" "$target" "$text"; then return 0; fi
+    __provider_error "Apertium could not translate $source to $target."
+    if [ "$PROVIDER" = apertium ]; then return 1; fi
+  fi
+  if [ "$PROVIDER" = auto ] || [ "$PROVIDER" = libretranslate ]; then
+    if __translate_libretranslate "$source" "$target" "$text"; then return 0; fi
+    __provider_error "LibreTranslate could not translate $source to $target."
+  fi
+  if [ "$PROVIDER" = google ]; then
+    if __translate_google "$source" "$target" "$text"; then return 0; fi
+    __provider_error "Google could not translate $source to $target."
+  fi
+  return 1
+}
 # - - - - - - - - - - - - - - - - - - - - - - - - -
-# Actions based on env
-
+# Main command execution
+__execute_translate() {
+  local shortopts='f:t:p:hv' longopts='from:,to:,provider:,api-url:,config,color:,silent,debug,options,completions,help,version'
+  local parsed
+  parsed="$(getopt -o "$shortopts" --long "$longopts" -n "$APPNAME" -- "$@")" || printf_exit 64 'Invalid options; use --help.'
+  eval "set -- $parsed"
+  while :; do
+    case "$1" in
+      -f|--from) SOURCE_LANG="$2"; shift 2 ;;
+      -t|--to) TARGET_LANG="$2"; shift 2 ;;
+      -p|--provider) PROVIDER="${2,,}"; shift 2 ;;
+      --api-url) LIBRETRANSLATE_URL="$2"; shift 2 ;;
+      --config)
+        mkdir -p "$CONFIG_DIR" || printf_exit 77 "Cannot create $CONFIG_DIR"
+        cat >"$CONFIG_DIR/settings.conf" <<CONFIG
+TRANSLATE_FROM=auto
+TRANSLATE_TO=en
+TRANSLATE_PROVIDER=auto
+TRANSLATE_APERTIUM_URL=https://www.apertium.org/apy
+TRANSLATE_LIBRETRANSLATE_URL=https://libretranslate.com
+CONFIG
+        [ "$SILENT" = true ] || printf_green "Wrote $CONFIG_DIR/settings.conf"
+        return 0
+        ;;
+      --color) COLOR_MODE="$2"; shift 2 ;;
+      --silent) SILENT=true; shift ;;
+      --debug) DEBUG=true; shift ;;
+      --options) __options; return 0 ;;
+      --completions)
+        cat <<'COMPLETION'
+_translate() {
+  local cur="${COMP_WORDS[COMP_CWORD]}"
+  local prev="${COMP_WORDS[COMP_CWORD-1]}"
+  local options='--from --to --provider --api-url --config --color --silent --debug --options --completions --help --version -f -t -p -h -v'
+  case "$prev" in
+    --provider|-p) COMPREPLY=( $(compgen -W 'auto apertium libretranslate google' -- "$cur") ) ;;
+    --color) COMPREPLY=( $(compgen -W 'auto yes no' -- "$cur") ) ;;
+    --from|--to|-f|-t) COMPREPLY=( $(compgen -W 'auto en es fr de pt it nl ru ja zh ar hi ko tr uk sv pl' -- "$cur") ) ;;
+    --api-url) COMPREPLY=() ;;
+    *) COMPREPLY=( $(compgen -W "$options" -- "$cur") ) ;;
+  esac
+}
+complete -F _translate translate
+COMPLETION
+        return 0
+        ;;
+      -h|--help) __help; return 0 ;;
+      -v|--version) __version; return 0 ;;
+      --) shift; break ;;
+      *) printf_exit 64 "Unexpected option: $1" ;;
+    esac
+  done
+  if [ "$COLOR_MODE" != auto ] && [ "$COLOR_MODE" != yes ] && [ "$COLOR_MODE" != no ]; then printf_exit 64 'Color mode must be auto, yes, or no.'; fi
+  if [ "$PROVIDER" != auto ] && [ "$PROVIDER" != apertium ] &&
+    [ "$PROVIDER" != libretranslate ] && [ "$PROVIDER" != google ]; then
+    printf_exit 64 'Provider must be auto, apertium, libretranslate, or google.'
+  fi
+  SOURCE_LANG="$(__normalize_language "$SOURCE_LANG")"
+  TARGET_LANG="$(__normalize_language "$TARGET_LANG")"
+  if [[ ! "$SOURCE_LANG" =~ ^(auto|[a-z]{2,3})$ ]] || [[ ! "$TARGET_LANG" =~ ^[a-z]{2,3}$ ]]; then printf_exit 64 'Language codes must use ISO 639-1 or ISO 639-3 letters.'; fi
+  if ! command -v curl >/dev/null 2>&1 || ! command -v jq >/dev/null 2>&1; then printf_exit 69 'translate requires curl and jq.'; fi
+  if [ "$#" -gt 0 ]; then TEXT="$*"; elif [ ! -t 0 ]; then TEXT="$(cat)"; else printf_exit 64 'Provide text as arguments or through stdin.'; fi
+  [ -n "$TEXT" ] || printf_exit 65 'Input text is empty.'
+  # Disable tracing before requests so translations and credentials are not written to stderr.
+  if [ "$DEBUG" = true ]; then set +x; fi
+  if __translate "$SOURCE_LANG" "$TARGET_LANG" "$TEXT"; then
+    printf '%s\n' "$REPLY"
+    return 0
+  fi
+  if [ "$PROVIDER" = auto ] && [ "$LIBRETRANSLATE_URL" = "https://libretranslate.com" ] &&
+    [ -z "${TRANSLATE_LIBRETRANSLATE_API_KEY:-${LIBRETRANSLATE_API_KEY:-}}" ]; then
+    printf_exit 69 'Translation failed; Apertium could not handle this request and public LibreTranslate requires an API key.'
+  fi
+  if [ "$PROVIDER" = google ] && [ -z "${TRANSLATE_GOOGLE_API_KEY:-${GOOGLE_TRANSLATE_API_KEY:-}}" ]; then
+    printf_exit 69 'Google provider requires TRANSLATE_GOOGLE_API_KEY or GOOGLE_TRANSLATE_API_KEY.'
+  fi
+  printf_exit 69 'Translation failed: no configured provider could translate this request.'
+}
 # - - - - - - - - - - - - - - - - - - - - - - - - -
-# Execute functions
-
-# - - - - - - - - - - - - - - - - - - - - - - - - -
-# Execute commands
-
-# - - - - - - - - - - - - - - - - - - - - - - - - -
-# begin main app
 __execute_translate "$@"
-# - - - - - - - - - - - - - - - - - - - - - - - - -
-# Set exit code
-exitCode="${exitCode:-0}"
-# - - - - - - - - - - - - - - - - - - - - - - - - -
-# End application
-# - - - - - - - - - - - - - - - - - - - - - - - - -
-# lets exit with code
-exit ${exitCode:-0}
-# - - - - - - - - - - - - - - - - - - - - - - - - -
+exit $?
 # ex: ts=2 sw=2 et filetype=sh

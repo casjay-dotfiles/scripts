@@ -21,6 +21,11 @@ names and actions in plain Docker Compose progress output when supported.
 `setupmgr update` updates only tools installed through setupmgr.
 `setupmgr` also installs static Linux amd64/arm64 builds of aria2, Icecast,
 IceS 0.x, and Tor from the binmgr repositories.
+`gitadmin private migrate` imports GitHub repository data and available
+metadata into Gitea/Forgejo; new imports are one-time copies, while existing
+mirrors still sync. User profile updates require a Gitea administrator token.
+`translate --to LANG` translates text to the required target language; the
+source language defaults to English (`en`).
 `acme-cli` dry-runs use the selected ACME server; with `--prod`, Certbot may
 issue and discard a live certificate.
 

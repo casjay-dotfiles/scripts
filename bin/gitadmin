@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # shellcheck shell=bash
 # - - - - - - - - - - - - - - - - - - - - - - - - -
-##@Version           :  202609040104-git
+##@Version           :  202612311230-git
 # @@Author           :  Jason Hempstead
 # @@Contact          :  jason@casjaysdev.pro
 # @@License          :  WTFPL
@@ -10,7 +10,7 @@
 # @@Created          :  Monday, Aug 08, 2022 23:22 EDT
 # @@File             :  gitadmin
 # @@Description      :  push/clone/pull from github/gitlab/private/bitbucket/codeberg/forgejo/gitea/gogs/azure/aws repos
-# @@Changelog        :  Top-level `gitadmin clone` now accepts multiple repos in one call and auto-detects format (URL, ssh shorthand, host/owner/repo, owner/repo, owner+repo word pair, bare word with default user); per-provider clone) cases are unchanged
+# @@Changelog        :  Verify GitHub owners before repo creation and copy available profile and repo metadata during migration
 # @@TODO             :  Continue local variable cleanup
 # @@Other            :  Somethings may be broken due to variable changes
 # @@Resource         :
@@ -21,7 +21,7 @@
 # shellcheck disable=SC1001,SC1003,SC2001,SC2003,SC2016,SC2031,SC2090,SC2115,SC2120,SC2155,SC2199,SC2229,SC2317,SC2329
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 APPNAME="${0##*/}"
-VERSION="202609040104-git"
+VERSION="202612311230-git"
 USER="${SUDO_USER:-$USER}"
 RUN_USER="${RUN_USER:-$USER}"
 USER_HOME="${USER_HOME:-$HOME}"
@@ -3380,7 +3380,7 @@ __github_to_gitea() {
   local GITEA_DOMAIN="$GITADMIN_PERSONAL_GIT_HOST"
   local GITHUB_TOKEN="$GITADMIN_GITHUB_AUTH_TOKEN"
   local GITEA_TOKEN="$GITADMIN_PRIVATE_AUTH_TOKEN"
-  local eCode=0 REPO_NAME="" GET_REPOS=""
+  local eCode=0 REPO_NAME="" GET_REPOS="" migrate_payload="" existing_repo_info=""
   [ $# -ge 3 ] || __printf_help "Usage: [github_user] [github_org] [gitea_user] [gitea_org]"
   [ -n "$GITHUB_USERNAME" ] || printf_exit "Please provide the username of the org owner on github"
   [ -n "$GITHUB_ORG_NAME" ] || printf_exit "Please provide the github org/username"
@@ -3389,24 +3389,7 @@ __github_to_gitea() {
   [ -n "$GITEA_DOMAIN" ] || printf_exit "Please provide the gitea url: GITADMIN_PERSONAL_GIT_HOST"
   [ -n "$GITHUB_TOKEN" ] || printf_exit "Please provide the github API Token: GITADMIN_GITHUB_AUTH_TOKEN"
   [ -n "$GITEA_TOKEN" ] || printf_exit "Please provide the gitea API Token: GITADMIN_PRIVATE_AUTH_TOKEN"
-  if curl -q --retry 2 --retry-max-time 3 --retry-delay 3 -LSsf "$GITEA_DOMAIN/api/v1/orgs/$GITEA_ORG_NAME" 2>/dev/null | __jq -rc '.name' | grep -q "$GITEA_ORG_NAME"; then
-    printf_green "🆗🆗 $GITEA_ORG_NAME already exists 🆗🆗"
-  else
-    GET_ORG="$(__curl_gh_api "https://api.github.com/orgs/$GITHUB_ORG_NAME" 2>/dev/null | __jq -r '.' || grep '^' || echo "")"
-    ORG_LOC="$(echo "$GET_ORG" | __jq -rc '.location' | grep -v 'null' | grep '^' || echo "USA")"
-    ORG_NAME="$(echo "$GET_ORG" | __jq -rc '.name' | grep -v 'null' | grep '^' || echo "$GITEA_ORG_NAME")"
-    ORG_SITE="$(echo "$GET_ORG" | __jq -rc '.blog' | grep -v 'null' | grep '^' || echo "$GITEA_DOMAIN/$GITEA_ORG_NAME")"
-    ORG_DESC="$(echo "$GET_ORG" | __jq -rc '.description' | sed 's|"|\"|g' | grep -v 'null' | grep '^' || echo "$GITEA_ORG_NAME")"
-    echo "$ORG_SITE" | grep -q 'http.*://' || ORG_SITE="https://$ORG_SITE"
-    curl -q -LSs -X 'POST' "$GITEA_DOMAIN/api/v1/orgs" -H 'accept: application/json' -H "Authorization: token $GITEA_TOKEN" -H 'Content-Type: application/json' --data "{ \"username\": \"$GITEA_ORG_NAME\", \"description\": \"$ORG_DESC\", \"full_name\": \"$ORG_NAME\", \"location\": \"$ORG_LOC\", \"repo_admin_change_team_access\": true, \"visibility\": \"public\", \"website\": \"$ORG_SITE\" }" >"$GITADMIN_TEMP_FILE" 2>&1
-    if grep -qs '"username"' "$GITADMIN_TEMP_FILE"; then
-      printf_blue "😹😹 Created the organization: $GITEA_ORG_NAME which is owned by $GITEA_USERNAME 😹😹"
-    elif grep -qs 'already exists' "$GITADMIN_TEMP_FILE"; then
-      printf_yellow "🆗🆗 $GITEA_ORG_NAME already exists (race with existence check) — continuing 🆗🆗"
-    else
-      printf_exit 5 1 "😿😿 Failed to create $GITEA_ORG_NAME: $(grep -o '"message":"[^"]*"' "$GITADMIN_TEMP_FILE" | head -n1) 😿😿 \n"
-    fi
-  fi
+  __gitea_ensure_org "$GITHUB_ORG_NAME" "$GITEA_USERNAME" "$GITEA_ORG_NAME" || eCode=$((eCode + 1))
   GET_REPOS="$(__curl_gh_api "https://api.github.com/orgs/$GITHUB_ORG_NAME/repos?per_page=2000" | __jq -r '.[].html_url')"
   [ -n "$GET_REPOS" ] || printf_exit 1 2 "💔💔 No repos exist for $GITHUB_ORG_NAME 💔💔"
   for URL in $GET_REPOS; do
@@ -3419,22 +3402,30 @@ __github_to_gitea() {
     description="$(echo "$REPO_INFO" | __jq -r '.description' | grep -v 'null' | grep '^' || echo "$REPO_NAME")"
     [ -f "$GITADMIN_CWD/DESCRIPTION" ] && description="$(<"$GITADMIN_CWD/DESCRIPTION")" || description="${description:-}"
     [ "$GITADMIN_REPO_VISIBLE" = "no" ] && private="true" || private="${private:-false}"
-    if curl -q -LSsf -X 'GET' "$GITEA_DOMAIN/api/v1/repos/$GITEA_ORG_NAME/$REPO_NAME" -H 'accept: application/json' 2>/dev/null | __jq -r '.full_name' | grep -q "$REPO_NAME"; then
+    existing_repo_info="$(curl -q -LSsf -X 'GET' "$GITEA_DOMAIN/api/v1/repos/$GITEA_ORG_NAME/$REPO_NAME" -u "$GITEA_USERNAME:$GITEA_TOKEN" -H 'accept: application/json' 2>/dev/null || echo '')"
+    if printf '%s' "$existing_repo_info" | __jq -er '.full_name | select(type == "string" and length > 0)' >/dev/null 2>&1; then
       printf_yellow "🔀🔀 The repo: $GITEA_ORG_NAME/$REPO_NAME already exists — triggering mirror sync 🔀🔀"
-      # PATCH /repos/{owner}/{repo} only accepts EditRepoOption (basic settings, not migration fields).
-      # For an existing mirror, trigger a resync via the mirror-sync endpoint instead.
-      curl -q -LSs -X POST -u "$GITEA_USERNAME:$GITEA_TOKEN" \
-        "$GITEA_DOMAIN/api/v1/repos/$GITEA_ORG_NAME/$REPO_NAME/mirror-sync" \
-        -H 'accept: application/json' 2>/dev/null >"$GITADMIN_TEMP_FILE"
-      printf_blue "🚀🚀 Mirror sync triggered: $GITEA_ORG_NAME/$REPO_NAME 🚀🚀"
+      if printf '%s' "$existing_repo_info" | __jq -e '.mirror == true' >/dev/null 2>&1; then
+        curl -q -LSs -X POST -u "$GITEA_USERNAME:$GITEA_TOKEN" \
+          "$GITEA_DOMAIN/api/v1/repos/$GITEA_ORG_NAME/$REPO_NAME/mirror-sync" \
+          -H 'accept: application/json' 2>/dev/null >"$GITADMIN_TEMP_FILE"
+        printf_blue "🚀🚀 Mirror sync triggered: $GITEA_ORG_NAME/$REPO_NAME 🚀🚀"
+      else
+        printf_yellow "🆗 $GITEA_ORG_NAME/$REPO_NAME exists; syncing supported metadata without replacing its contents"
+      fi
       # Enable Actions, Issues, Wiki, PRs, Projects, Releases, Packages in case any were not already on
       curl -q -LSs -X PATCH -u "$GITEA_USERNAME:$GITEA_TOKEN" \
         "$GITEA_DOMAIN/api/v1/repos/$GITEA_ORG_NAME/$REPO_NAME" \
         -H 'accept: application/json' -H 'Content-Type: application/json' \
         -d '{"has_actions":true,"has_issues":true,"has_wiki":true,"has_pull_requests":true,"has_projects":true,"has_releases":true,"has_packages":true}' 2>/dev/null >"$GITADMIN_TEMP_FILE"
+      __gitea_sync_repo_metadata "$REPO_INFO" "$GITEA_ORG_NAME" "$REPO_NAME" "$GITEA_USERNAME" || eCode=$((eCode + 1))
     else
       printf_cyan "🚀🚀 Found $GITHUB_ORG_NAME/$REPO_NAME, importing... 🚀🚀"
-      curl -q -LfSs --retry 2 --retry-max-time 3 --retry-delay 3 -X POST -u "$GITEA_USERNAME:$GITEA_TOKEN" "$GITEA_DOMAIN/api/v1/repos/migrate" -H 'accept: application/json' -H 'Content-Type: application/json' -d "{ \"repo_name\": \"$REPO_NAME\", \"repo_owner\": \"$GITEA_ORG_NAME\", \"auth_username\": \"$GITHUB_USERNAME\", \"auth_token\": \"$GITHUB_TOKEN\", \"clone_addr\": \"$URL\", \"description\": \"$description\", \"website\": \"$website\", \"avatar_url\": \"$avatar\", \"issues\": true, \"labels\": true, \"lfs\": true, \"milestones\": true, \"mirror\": true, \"mirror_interval\": \"3600s\", \"private\": $private, \"pull_requests\": true, \"releases\": true, \"uid\": 0, \"wiki\": true , \"service\": \"git\" }" >"$GITADMIN_TEMP_FILE" 2>&1
+      migrate_payload="$(printf '%s' "$REPO_INFO" | __jq -c --arg repo_name "$REPO_NAME" --arg repo_owner "$GITEA_ORG_NAME" --arg auth_username "$GITHUB_USERNAME" --arg auth_token "$GITHUB_TOKEN" --arg clone_addr "$URL" --arg description "$description" --arg website "$website" --argjson private "$private" '{repo_name:$repo_name,repo_owner:$repo_owner,auth_username:$auth_username,auth_token:$auth_token,clone_addr:$clone_addr,description:$description,website:$website,issues:(if .has_issues == null then true else .has_issues end),labels:true,lfs:true,milestones:true,mirror:false,private:$private,pull_requests:true,releases:true,wiki:(if .has_wiki == null then true else .has_wiki end),service:"github"}')" || {
+        eCode=$((eCode + 1))
+        continue
+      }
+      curl -q -LfSs --retry 2 --retry-max-time 3 --retry-delay 3 -X POST -u "$GITEA_USERNAME:$GITEA_TOKEN" "$GITEA_DOMAIN/api/v1/repos/migrate" -H 'accept: application/json' -H 'Content-Type: application/json' --data "$migrate_payload" >"$GITADMIN_TEMP_FILE" 2>&1
       if grep -qs 'created_at' "$GITADMIN_TEMP_FILE"; then
         printf_blue "🔽⏫ Successfully imported to: $gitea_url ⏫🔽"
         # Enable Actions, Issues, Wiki, PRs, Projects, Releases, Packages on newly migrated repo
@@ -3442,6 +3433,7 @@ __github_to_gitea() {
           "$GITEA_DOMAIN/api/v1/repos/$GITEA_ORG_NAME/$REPO_NAME" \
           -H 'accept: application/json' -H 'Content-Type: application/json' \
           -d '{"has_actions":true,"has_issues":true,"has_wiki":true,"has_pull_requests":true,"has_projects":true,"has_releases":true,"has_packages":true}' 2>/dev/null >"$GITADMIN_TEMP_FILE"
+        __gitea_sync_repo_metadata "$REPO_INFO" "$GITEA_ORG_NAME" "$REPO_NAME" "$GITEA_USERNAME" || eCode=$((eCode + 1))
       else
         printf_yellow "⚠️ ⚠️  $(grep 'curl: ' "$GITADMIN_TEMP_FILE" | sed 's|curl:.*) ||g' | head -n1) ⚠️ ⚠️"
         eCode=$((eCode + 1))
@@ -3477,34 +3469,149 @@ __gitea_migrate_delete() {
   done
 }
 # - - - - - - - - - - - - - - - - - - - - - - - - -
-__gitea_ensure_org() {
+__gitea_sync_avatar() {
+  local avatar_url="$1"
+  local avatar_endpoint="$2"
+  local gitea_user="$3"
+  local GITEA_TOKEN="$4"
+  local avatar_file="" avatar_data="" payload=""
+  [ -n "$avatar_url" ] || return 0
+  avatar_file="$(mktemp "$GITADMIN_TEMP_DIR/gitadmin-avatar.XXXXXX")" || return 1
+  if ! curl -q -LfSs --retry 2 --retry-max-time 3 --retry-delay 3 "$avatar_url" -o "$avatar_file" 2>/dev/null; then
+    rm -- "$avatar_file"
+    return 1
+  fi
+  avatar_data="$(base64 <"$avatar_file" | tr -d '\r\n')"
+  rm -- "$avatar_file"
+  [ -n "$avatar_data" ] || return 1
+  payload="$(__jq -cn --arg image "$avatar_data" '{image:$image}')" || return 1
+  curl -q -LfSs -X POST -u "$gitea_user:$GITEA_TOKEN" "$avatar_endpoint" \
+    -H 'accept: application/json' -H 'Content-Type: application/json' \
+    --data "$payload" >/dev/null 2>&1
+}
+# - - - - - - - - - - - - - - - - - - - - - - - - -
+__gitea_sync_org_metadata() {
   local gh_org="$1"
   local gitea_user="$2"
   local gitea_org="$3"
   local GITEA_DOMAIN="$GITADMIN_PERSONAL_GIT_HOST"
   local GITEA_TOKEN="$GITADMIN_PRIVATE_AUTH_TOKEN"
-  if curl -q --retry 2 --retry-max-time 3 --retry-delay 3 -LSsf "$GITEA_DOMAIN/api/v1/orgs/$gitea_org" 2>/dev/null | __jq -rc '.name' | grep -q "$gitea_org"; then
-    printf_green "🆗 Gitea org already exists: $gitea_org"
-    return 0
-  fi
-  local GET_ORG ORG_LOC ORG_NAME ORG_SITE ORG_DESC
-  GET_ORG="$(__curl_gh_api "https://api.github.com/orgs/$gh_org" 2>/dev/null | __jq -r '.' 2>/dev/null || echo "")"
-  ORG_LOC="$(echo "$GET_ORG" | __jq -rc '.location' | grep -v 'null' | grep '^' || echo "USA")"
-  ORG_NAME="$(echo "$GET_ORG" | __jq -rc '.name' | grep -v 'null' | grep '^' || echo "$gitea_org")"
-  ORG_SITE="$(echo "$GET_ORG" | __jq -rc '.blog' | grep -v 'null' | grep '^' || echo "$GITEA_DOMAIN/$gitea_org")"
-  ORG_DESC="$(echo "$GET_ORG" | __jq -rc '.description' | sed 's|"|\"|g' | grep -v 'null' | grep '^' || echo "$gitea_org")"
-  echo "$ORG_SITE" | grep -q 'http.*://' || ORG_SITE="https://$ORG_SITE"
-  curl -q -LSs -X 'POST' "${GITEA_DOMAIN}/api/v1/orgs" \
-    -H 'accept: application/json' -H "Authorization: token $GITEA_TOKEN" -H 'Content-Type: application/json' \
-    --data "{ \"username\": \"$gitea_org\", \"description\": \"$ORG_DESC\", \"full_name\": \"$ORG_NAME\", \"location\": \"$ORG_LOC\", \"repo_admin_change_team_access\": true, \"visibility\": \"public\", \"website\": \"$ORG_SITE\" }" \
-    >"$GITADMIN_TEMP_FILE" 2>&1
-  if grep -qs '"username"' "$GITADMIN_TEMP_FILE"; then
-    printf_blue "😹 Created gitea org: $gitea_org (owner: $gitea_user)"
-  elif grep -qs 'already exists' "$GITADMIN_TEMP_FILE"; then
-    printf_green "🆗 Gitea org already exists: $gitea_org"
+  local source_info="" target_info="" payload="" avatar_url="" request_url="" request_method=""
+  source_info="$(__curl_gh_api "https://api.github.com/orgs/$gh_org" 2>/dev/null)" || return 1
+  payload="$(printf '%s' "$source_info" | __jq -c --arg username "$gitea_org" '
+    {username:$username, description:(.description // ""), full_name:(.name // ""), location:(.location // ""), website:(.blog // ""), visibility:"public", repo_admin_change_team_access:true}
+    + (if (.email | type) == "string" and .email != "" then {email:.email} else {} end)
+  ')" || return 1
+  if target_info="$(curl -q -LSsf "$GITEA_DOMAIN/api/v1/orgs/$gitea_org" -u "$gitea_user:$GITEA_TOKEN" -H 'accept: application/json' 2>/dev/null)"; then
+    request_method="PATCH"
+    request_url="$GITEA_DOMAIN/api/v1/orgs/$gitea_org"
+    payload="$(printf '%s' "$payload" | __jq -c 'del(.username, .visibility, .repo_admin_change_team_access)')" || return 1
+    printf_green "🆗 Syncing Gitea organization profile: $gitea_org"
   else
-    printf_exit 5 1 "😿 Failed to create gitea org: $gitea_org: $(grep -o '"message":"[^"]*"' "$GITADMIN_TEMP_FILE" | head -n1)"
+    request_method="POST"
+    request_url="$GITEA_DOMAIN/api/v1/orgs"
+    printf_blue "😹 Creating Gitea organization: $gitea_org (owner: $gitea_user)"
   fi
+  if ! curl -q -LfSs -X "$request_method" "$request_url" -u "$gitea_user:$GITEA_TOKEN" \
+    -H 'accept: application/json' -H 'Content-Type: application/json' --data "$payload" \
+    >"$GITADMIN_TEMP_FILE" 2>&1; then
+    printf_yellow "⚠️ Failed to sync organization profile: $gitea_org"
+    return 1
+  fi
+  avatar_url="$(printf '%s' "$source_info" | __jq -r '.avatar_url // empty')"
+  if [ -n "$avatar_url" ] && ! __gitea_sync_avatar "$avatar_url" "$GITEA_DOMAIN/api/v1/orgs/$gitea_org/avatar" "$gitea_user" "$GITEA_TOKEN"; then
+    printf_yellow "⚠️ Failed to sync organization avatar: $gitea_org"
+    return 1
+  fi
+  return 0
+}
+# - - - - - - - - - - - - - - - - - - - - - - - - -
+__gitea_ensure_org() {
+  local gh_org="$1"
+  local gitea_user="$2"
+  local gitea_org="$3"
+  __gitea_sync_org_metadata "$gh_org" "$gitea_user" "$gitea_org"
+}
+# - - - - - - - - - - - - - - - - - - - - - - - - -
+__gitea_sync_user_metadata() {
+  local gh_user="$1"
+  local gitea_user="$2"
+  local GITEA_DOMAIN="$GITADMIN_PERSONAL_GIT_HOST"
+  local GITEA_TOKEN="$GITADMIN_PRIVATE_AUTH_TOKEN"
+  local source_info="" target_info="" source_id="" payload="" avatar_url="" auth_info="" metadata_status=0
+  source_info="$(__curl_gh_api "https://api.github.com/users/$gh_user" 2>/dev/null)" || return 1
+  target_info="$(curl -q -LfSs "$GITEA_DOMAIN/api/v1/users/$gitea_user" -u "$gitea_user:$GITEA_TOKEN" -H 'accept: application/json' 2>/dev/null)" || {
+    printf_yellow "⚠️ Could not read destination user profile: $gitea_user"
+    return 1
+  }
+  source_id="$(printf '%s' "$target_info" | __jq -r '.source_id // empty')"
+  if [ -z "$source_id" ]; then
+    printf_yellow "⚠️ Destination user profile did not provide an authentication source ID: $gitea_user"
+    return 1
+  fi
+  payload="$(printf '%s' "$source_info" | __jq -c --argjson source_id "$source_id" '
+    {source_id:$source_id, full_name:(.name // ""), description:(.bio // ""), location:(.location // ""), website:(.blog // "")}
+  ')" || return 1
+  if ! curl -q -LfSs -X PATCH -u "$gitea_user:$GITEA_TOKEN" \
+    "$GITEA_DOMAIN/api/v1/admin/users/$gitea_user" -H 'accept: application/json' \
+    -H 'Content-Type: application/json' --data "$payload" >/dev/null 2>&1; then
+    printf_yellow "⚠️ Could not sync user profile (the Gitea token may need administrator access): $gitea_user"
+    metadata_status=1
+  fi
+  avatar_url="$(printf '%s' "$source_info" | __jq -r '.avatar_url // empty')"
+  if [ -n "$avatar_url" ]; then
+    auth_info="$(curl -q -LfSs "$GITEA_DOMAIN/api/v1/user" -u "$gitea_user:$GITEA_TOKEN" -H 'accept: application/json' 2>/dev/null)" || auth_info=""
+    if [ "$(printf '%s' "$auth_info" | __jq -r '.login // empty' 2>/dev/null)" = "$gitea_user" ]; then
+      if ! __gitea_sync_avatar "$avatar_url" "$GITEA_DOMAIN/api/v1/user/avatar" "$gitea_user" "$GITEA_TOKEN"; then
+        printf_yellow "⚠️ Failed to sync user avatar: $gitea_user"
+        metadata_status=1
+      fi
+    else
+      printf_yellow "⚠️ User avatar was not changed because the Gitea token is not authenticated as $gitea_user"
+      metadata_status=1
+    fi
+  fi
+  return "$metadata_status"
+}
+# - - - - - - - - - - - - - - - - - - - - - - - - -
+__gitea_sync_repo_metadata() {
+  local repo_info="$1"
+  local gitea_owner="$2"
+  local repo_name="$3"
+  local GITEA_DOMAIN="$GITADMIN_PERSONAL_GIT_HOST"
+  local GITEA_TOKEN="$GITADMIN_PRIVATE_AUTH_TOKEN"
+  local gitea_user="$4"
+  local payload="" topics_payload="" topics="" request_url="$GITEA_DOMAIN/api/v1/repos/$gitea_owner/$repo_name" visibility_override="false"
+  [ "$GITADMIN_REPO_VISIBLE" = "no" ] && visibility_override="true"
+  payload="$(printf '%s' "$repo_info" | __jq -c '
+    {
+      description:(.description // ""), website:(.homepage // ""),
+      private:(if .private == null then false else .private end), archived:(if .archived == null then false else .archived end),
+      has_issues:(if .has_issues == null then true else .has_issues end),
+      has_wiki:(if .has_wiki == null then true else .has_wiki end),
+      has_projects:(if .has_projects == null then true else .has_projects end), has_pull_requests:true,
+      has_actions:true, has_releases:true, has_packages:true
+    }
+    + (if (.default_branch | type) == "string" and .default_branch != "" then {default_branch:.default_branch} else {} end)
+  ')" || return 1
+  if [ "$visibility_override" = "true" ]; then
+    payload="$(printf '%s' "$payload" | __jq -c '.private = true')" || return 1
+  fi
+  if ! curl -q -LfSs -X PATCH -u "$gitea_user:$GITEA_TOKEN" "$request_url" \
+    -H 'accept: application/json' -H 'Content-Type: application/json' --data "$payload" >/dev/null 2>&1; then
+    printf_yellow "⚠️ Failed to sync repository settings: $gitea_owner/$repo_name"
+    return 1
+  fi
+  topics="$(printf '%s' "$repo_info" | __jq -c 'if (.topics | type) == "array" then .topics else empty end')" || return 1
+  if [ -n "$topics" ]; then
+    topics_payload="$(printf '%s' "$topics" | __jq -c '{topics:.}')" || return 1
+    if ! curl -q -LfSs -X PUT "$request_url/topics" -u "$gitea_user:$GITEA_TOKEN" \
+      -H 'accept: application/json' -H 'Content-Type: application/json' --data "$topics_payload" >/dev/null 2>&1; then
+      printf_yellow "⚠️ Failed to sync repository topics: $gitea_owner/$repo_name"
+      return 1
+    fi
+  fi
+  return 0
 }
 # - - - - - - - - - - - - - - - - - - - - - - - - -
 __gitea_migrate_repo() {
@@ -3515,7 +3622,7 @@ __gitea_migrate_repo() {
   local GITEA_DOMAIN="$GITADMIN_PERSONAL_GIT_HOST"
   local GITHUB_TOKEN="$GITADMIN_GITHUB_AUTH_TOKEN"
   local GITEA_TOKEN="$GITADMIN_PRIVATE_AUTH_TOKEN"
-  local eCode=0 REPO_NAME="" URL="" REPO_INFO="" private="" website="" avatar="" description="" gitea_url=""
+  local eCode=0 REPO_NAME="" URL="" REPO_INFO="" private="" website="" avatar="" description="" gitea_url="" migrate_payload="" existing_repo_info=""
   for URL in $repo_list; do
     REPO_NAME="$(echo "$URL" | sed "s|https://github.com/${gh_owner}/||g" | tr '[:upper:]' '[:lower:]' | grep -- '^')"
     REPO_INFO="$(__curl_gh_api "https://api.github.com/repos/$gh_owner/$REPO_NAME" 2>/dev/null)"
@@ -3525,28 +3632,37 @@ __gitea_migrate_repo() {
     avatar="$(echo "$REPO_INFO" | __jq -r '.owner.avatar_url' | grep -v -- 'null' | grep -- '^' || echo "")"
     description="$(echo "$REPO_INFO" | __jq -r '.description' | grep -v -- 'null' | grep -- '^' || echo "Repository for $REPO_NAME")"
     [ "$GITADMIN_REPO_VISIBLE" = "no" ] && private="true" || private="${private:-false}"
-    if curl -q -LSsf -X GET "$GITEA_DOMAIN/api/v1/repos/$gitea_owner/$REPO_NAME" \
-      -H 'accept: application/json' 2>/dev/null | __jq -r '.full_name' | grep -q -- "$REPO_NAME"; then
-      printf_yellow "🔀 The repo: $gitea_owner/$REPO_NAME already exists — triggering mirror sync 🔀"
-      # PATCH /repos/{owner}/{repo} only accepts EditRepoOption (basic settings, not migration fields).
-      # For an existing mirror, trigger a resync via the mirror-sync endpoint instead.
-      curl -q -LSs -X POST -u "$gitea_user:$GITEA_TOKEN" \
-        "$GITEA_DOMAIN/api/v1/repos/$gitea_owner/$REPO_NAME/mirror-sync" \
-        -H 'accept: application/json' 2>/dev/null >"$GITADMIN_TEMP_FILE"
-      printf_blue "🚀 Mirror sync triggered: $gitea_owner/$REPO_NAME"
+    existing_repo_info="$(curl -q -LSsf -X GET "$GITEA_DOMAIN/api/v1/repos/$gitea_owner/$REPO_NAME" \
+      -u "$gitea_user:$GITEA_TOKEN" -H 'accept: application/json' 2>/dev/null || echo '')"
+    if printf '%s' "$existing_repo_info" | __jq -er '.full_name | select(type == "string" and length > 0)' >/dev/null 2>&1; then
+      if printf '%s' "$existing_repo_info" | __jq -e '.mirror == true' >/dev/null 2>&1; then
+        printf_yellow "🔀 The repo: $gitea_owner/$REPO_NAME already exists — triggering mirror sync 🔀"
+        curl -q -LSs -X POST -u "$gitea_user:$GITEA_TOKEN" \
+          "$GITEA_DOMAIN/api/v1/repos/$gitea_owner/$REPO_NAME/mirror-sync" \
+          -H 'accept: application/json' 2>/dev/null >"$GITADMIN_TEMP_FILE"
+        printf_blue "🚀 Mirror sync triggered: $gitea_owner/$REPO_NAME"
+      else
+        printf_yellow "🆗 $gitea_owner/$REPO_NAME exists; syncing supported metadata without replacing its contents"
+      fi
       # Enable Actions, Issues, Wiki, PRs, Projects, Releases, Packages in case any were not already on
       curl -q -LSs -X PATCH -u "$gitea_user:$GITEA_TOKEN" \
         "$GITEA_DOMAIN/api/v1/repos/$gitea_owner/$REPO_NAME" \
         -H 'accept: application/json' -H 'Content-Type: application/json' \
         -d '{"has_actions":true,"has_issues":true,"has_wiki":true,"has_pull_requests":true,"has_projects":true,"has_releases":true,"has_packages":true}' 2>/dev/null >"$GITADMIN_TEMP_FILE"
+      __gitea_sync_repo_metadata "$REPO_INFO" "$gitea_owner" "$REPO_NAME" "$gitea_user" || eCode=$((eCode + 1))
       __sleep 5
       continue
     fi
     printf_cyan "🚀 Importing $gh_owner/$REPO_NAME → $gitea_owner/$REPO_NAME"
+    migrate_payload="$(printf '%s' "$REPO_INFO" | __jq -c --arg repo_name "$REPO_NAME" --arg repo_owner "$gitea_owner" --arg auth_username "$gh_owner" --arg auth_token "$GITHUB_TOKEN" --arg clone_addr "$URL" --arg description "$description" --arg website "$website" --argjson private "$private" '{repo_name:$repo_name,repo_owner:$repo_owner,auth_username:$auth_username,auth_token:$auth_token,clone_addr:$clone_addr,description:$description,website:$website,issues:(if .has_issues == null then true else .has_issues end),labels:true,lfs:true,milestones:true,mirror:false,private:$private,pull_requests:true,releases:true,wiki:(if .has_wiki == null then true else .has_wiki end),service:"github"}')" || {
+      printf_yellow "⚠️ Could not encode repository migration data: $gh_owner/$REPO_NAME"
+      eCode=$((eCode + 1))
+      continue
+    }
     curl -q -LfSs --retry 2 --retry-max-time 3 --retry-delay 3 -X POST \
       -u "$gitea_user:$GITEA_TOKEN" "$GITEA_DOMAIN/api/v1/repos/migrate" \
       -H 'accept: application/json' -H 'Content-Type: application/json' \
-      -d "{ \"repo_name\": \"$REPO_NAME\", \"repo_owner\": \"$gitea_owner\", \"auth_username\": \"$gh_owner\", \"auth_token\": \"$GITHUB_TOKEN\", \"clone_addr\": \"$URL\", \"description\": \"$description\", \"website\": \"$website\", \"avatar_url\": \"$avatar\", \"issues\": true, \"labels\": true, \"lfs\": true, \"milestones\": true, \"mirror\": true, \"mirror_interval\": \"3600s\", \"private\": $private, \"pull_requests\": true, \"releases\": true, \"uid\": 0, \"wiki\": true, \"service\": \"git\" }" \
+      --data "$migrate_payload" \
       >"$GITADMIN_TEMP_FILE" 2>&1
     if grep -qs 'created_at' "$GITADMIN_TEMP_FILE"; then
       printf_blue "✅ Imported: $gitea_url"
@@ -3555,6 +3671,7 @@ __gitea_migrate_repo() {
         "$GITEA_DOMAIN/api/v1/repos/$gitea_owner/$REPO_NAME" \
         -H 'accept: application/json' -H 'Content-Type: application/json' \
         -d '{"has_actions":true,"has_issues":true,"has_wiki":true,"has_pull_requests":true,"has_projects":true,"has_releases":true,"has_packages":true}' 2>/dev/null >"$GITADMIN_TEMP_FILE"
+      __gitea_sync_repo_metadata "$REPO_INFO" "$gitea_owner" "$REPO_NAME" "$gitea_user" || eCode=$((eCode + 1))
     else
       printf_yellow "⚠️  Failed to import $gh_owner/$REPO_NAME: $(grep 'curl: ' "$GITADMIN_TEMP_FILE" | sed 's|curl:.*) ||g' | head -n1)"
       eCode=$((eCode + 1))
@@ -3581,14 +3698,15 @@ __github_to_gitea_all() {
   if __github_is_org "$gh_input"; then
     local gitea_org="${gitea_org_override:-$(echo "$gh_input" | tr '[:upper:]' '[:lower:]')}"
     printf_purple "🏢 GitHub org detected: $gh_input → gitea org: $gitea_org"
-    __gitea_ensure_org "$gh_input" "$gitea_user" "$gitea_org"
+    __gitea_ensure_org "$gh_input" "$gitea_user" "$gitea_org" || eCode=$((eCode + 1))
     local org_repos
     org_repos="$(__curl_gh_api "https://api.github.com/orgs/$gh_input/repos?per_page=100&sort=full_name&type=all" | __jq -r '.[].html_url' 2>/dev/null | grep '^')"
     [ -n "$org_repos" ] || printf_exit 1 2 "💔 No repos found for org: $gh_input"
     __gitea_migrate_repo "$gh_input" "$gitea_user" "$gitea_org" "$org_repos"
-    eCode=$?
+    eCode=$((eCode + $?))
   else
     printf_purple "👤 GitHub user detected: $gh_input"
+    __gitea_sync_user_metadata "$gh_input" "$gitea_user" || eCode=$((eCode + 1))
     printf_blue "📦 Migrating personal repos → gitea user: $gitea_user"
     local user_repos
     user_repos="$(__curl_gh_api "https://api.github.com/users/$gh_input/repos?per_page=100&sort=full_name&type=owner" | __jq -r '.[].html_url' 2>/dev/null | grep '^')"
@@ -3603,7 +3721,7 @@ __github_to_gitea_all() {
       local gitea_org_name
       gitea_org_name="$(echo "$org" | tr '[:upper:]' '[:lower:]')"
       printf_purple "🏢 Migrating org: $org → gitea org: $gitea_org_name"
-      __gitea_ensure_org "$org" "$gitea_user" "$gitea_org_name"
+      __gitea_ensure_org "$org" "$gitea_user" "$gitea_org_name" || eCode=$((eCode + 1))
       local org_repos
       org_repos="$(__curl_gh_api "https://api.github.com/orgs/$org/repos?per_page=100&sort=full_name&type=all" | __jq -r '.[].html_url' 2>/dev/null | grep '^')"
       if [ -n "$org_repos" ]; then
@@ -5205,7 +5323,7 @@ __github_delete_repo_user() {
 # Creates a new repo on github
 __github_create_repo() {
   local git_user="" git_repo="" git_describe="" git_visibility="" git_homepage=""
-  local git_failed="" git_succes="" exit_code=0
+  local git_failed="" git_succes="" exit_code=0 owner_response="" owner_login="" owner_type="" authenticated_user=""
 
   # Parse arguments - support: user/repo desc visibility homepage
   if echo "$1" | grep -q '/'; then
@@ -5236,37 +5354,56 @@ __github_create_repo() {
     printf_cyan "$git_succes"
     exit_code=0
   else
-    # Check if git_user is an organization or user
-    if __github_is_org "$git_user"; then
-      # Create under organization
-      if __curl_github_orgs_create "$git_user" "$git_repo" "$git_describe" "$git_homepage" "$git_visibility"; then
-        __api_repo_verify "$api_url" "$git_user" "$git_repo" &>/dev/null || __sleep 5
-        if __api_repo_verify "$api_url" "$git_user" "$git_repo" &>/dev/null; then
-          printf_green "$git_succes"
-          exit_code=0
-        else
-          printf_yellow "$git_failed"
-          exit_code=1
-        fi
-      else
+    owner_response="$(__curl_gh_api "https://api.github.com/users/$git_user" 2>/dev/null)" || {
+      printf_red "Could not verify GitHub owner $git_user; refusing to create $git_repo."
+      return 1
+    }
+    owner_login="$(printf '%s\n' "$owner_response" | __jq -er '.login | select(type == "string" and length > 0)')" || {
+      printf_red "Could not verify GitHub owner $git_user; refusing to create $git_repo."
+      return 1
+    }
+    owner_type="$(printf '%s\n' "$owner_response" | __jq -er '.type | select(. == "User" or . == "Organization")')" || {
+      printf_red "Could not determine whether GitHub owner $git_user is a user or organization; refusing to create $git_repo."
+      return 1
+    }
+    if [ "${owner_login,,}" != "${git_user,,}" ]; then
+      printf_red "GitHub resolved $git_user to a different owner; refusing to create $git_repo."
+      return 1
+    fi
+    git_user="$owner_login"
+    case "$owner_type" in
+    Organization)
+      if ! __curl_github_orgs_create "$git_user" "$git_repo" "$git_describe" "$git_homepage" "$git_visibility"; then
         printf_yellow "😠 An error occurred while trying to create github.com/$git_user/$git_repo 😠"
-        exit_code=1
+        return 1
       fi
+      ;;
+    User)
+      authenticated_user="$(__curl_gh_api "https://api.github.com/user" 2>/dev/null | __jq -er '.login | select(type == "string" and length > 0)')" || {
+        printf_red "Could not verify the authenticated GitHub user; refusing to create $git_user/$git_repo."
+        return 1
+      }
+      if [ "${authenticated_user,,}" != "${git_user,,}" ]; then
+        printf_red "Refusing to create $git_user/$git_repo under authenticated GitHub user $authenticated_user."
+        return 1
+      fi
+      if ! __curl_github_user_create "$git_user" "$git_repo" "$git_describe" "$git_homepage" "$git_visibility"; then
+        printf_yellow "😠 An error occurred while trying to create github.com/$git_user/$git_repo 😠"
+        return 1
+      fi
+      ;;
+    *)
+      printf_red "Unsupported GitHub owner type for $git_user; refusing to create $git_repo."
+      return 1
+      ;;
+    esac
+    __api_repo_verify "$api_url" "$git_user" "$git_repo" &>/dev/null || __sleep 5
+    if __api_repo_verify "$api_url" "$git_user" "$git_repo" &>/dev/null; then
+      printf_green "$git_succes"
+      exit_code=0
     else
-      # Create under user (authenticated user)
-      if __curl_github_user_create "$git_user" "$git_repo" "$git_describe" "$git_homepage" "$git_visibility"; then
-        __api_repo_verify "$api_url" "$git_user" "$git_repo" &>/dev/null || __sleep 5
-        if __api_repo_verify "$api_url" "$git_user" "$git_repo" &>/dev/null; then
-          printf_green "$git_succes"
-          exit_code=0
-        else
-          printf_yellow "$git_failed"
-          exit_code=1
-        fi
-      else
-        printf_yellow "😠 An error occurred while trying to create github.com/$git_user/$git_repo 😠"
-        exit_code=1
-      fi
+      printf_yellow "$git_failed"
+      exit_code=1
     fi
   fi
   return "$exit_code"

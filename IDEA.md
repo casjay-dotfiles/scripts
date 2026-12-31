@@ -68,7 +68,7 @@ containers/     Dockerfiles + docker-compose.yml for distro testing
 
 **Development tooling**
 - `gitcommit` — sign + commit + push wrapper (the only commit path)
-- `gitadmin` — git repository administration helpers
+- `gitadmin` — repository administration and full GitHub-to-Gitea/Forgejo imports, including available repository and owner metadata
 - `gen-changelog` — generate changelogs from git history
 - `buildx` — multi-arch container image builder (Docker BuildKit wrapper)
 - `dockermgr` — Docker image/container management
@@ -99,7 +99,7 @@ containers/     Dockerfiles + docker-compose.yml for distro testing
 - `reqpkgs` — check/install required packages for a script
 - `gen-nginx` — generate nginx vhost configs
 - `latest-iso` — fetch latest distro ISO URLs
-- `translate` — translate through Apertium and LibreTranslate, with opt-in Google Cloud Translation
+- `translate` — translate through Apertium and LibreTranslate, with opt-in Google Cloud Translation; source defaults to English and target is required
 
 ### Script header format
 
